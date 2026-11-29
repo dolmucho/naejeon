@@ -314,7 +314,7 @@ function renderPlayers() {
     </div>
     <div class="cards">${list.map((p) => {
       const l = laneFilter || p.best_lane, lr = p.lanes[l], perf = avgPerf(p);
-      return `<a class="card" href="#/p/${p.puuid}">
+      return `<a class="card" href="#/p/${encodeURIComponent(p.puuid)}">
         <div class="card-top">${avatar(p, 52, true)}
           <div style="min-width:0;flex:1">
             <div class="card-name">${pname(p)} <span class="tagline">#${esc(p.tag_line)}</span></div>
@@ -338,7 +338,7 @@ function renderPlayers() {
 
 async function renderPlayer(puuid) {
   view.innerHTML = `<p class="muted">불러오는 중...</p>`;
-  const p = await api(`/api/players/${puuid}`);
+  const p = await api(`/api/players/${encodeURIComponent(puuid)}`);
   const admin = !!store.get("adminToken");
   const perf = avgPerf(p);
   const opt = (sel) => `<option value="">자동</option>` + LANES.map((l) => `<option value="${l}" ${sel === l ? "selected" : ""}>${LANE_KO[l]}</option>`).join("");
@@ -421,7 +421,7 @@ function renderTeams(preset) {
   drawPicks();
   if (preset && picked.size === 10) setTimeout(() => $("#buildBtn").click(), 0);
   $("#shareLink").onclick = async () => {
-    const url = `${location.origin}${location.pathname}#/teams/${[...picked.keys()].join(",")}`;
+    const url = `${location.origin}${location.pathname}#/teams/${encodeURIComponent([...picked.keys()].join(","))}`;
     try { await navigator.clipboard.writeText(url); $("#shareMsg").textContent = "복사했어"; } catch { prompt("이 링크를 복사해", url); }
   };
   $("#clearPick").onclick = () => { picked.clear(); drawPicks(); $("#teamResults").innerHTML = ""; };
@@ -465,7 +465,7 @@ async function renderGames(openId) {
     const team = (t) => g.parts.filter((p) => p.team === t);
     const rows = g.parts.map((p, i) => `<tr class="t${p.team} ${i === 5 ? "sep" : ""}">
       <td>${admin ? `<select data-game="${g.game_id}" data-puuid="${p.puuid}">${LANES.map((l) => `<option value="${l}" ${l === p.lane ? "selected" : ""}>${LANE_KO[l]}</option>`).join("")}</select>` : `${laneIcon(p.lane)} ${LANE_KO[p.lane]}`}${p.lane_manual ? " ✎" : ""}</td>
-      <td><a href="#/p/${p.puuid}" style="display:flex;align-items:center;gap:8px">${avatar(p, 26)}${esc(p.name)}</a></td>
+      <td><a href="#/p/${encodeURIComponent(p.puuid)}" style="display:flex;align-items:center;gap:8px">${avatar(p, 26)}${esc(p.name)}</a></td>
       <td>${champImg(p.champion_id, "sm")} ${esc(champName(p.champion_id))}</td>
       <td>${p.kills}/${p.deaths}/${p.assists}</td><td class="num">${p.cs}</td><td class="num">${p.dmg.toLocaleString()}</td><td class="num">${p.vision}</td>
       <td class="num">${signed(p.gd15)}</td><td class="num"><b>${p.perf ?? "-"}</b></td></tr>`).join("");
@@ -507,22 +507,215 @@ function renderSettings() {
       <div class="toolbar"><input id="adminToken" type="password" placeholder="admin_token" value="${esc(store.get("adminToken"))}"><button id="saveToken" class="primary">저장</button><span id="tokMsg" class="muted"></span></div>
     </div>
     <div class="panel" style="margin-top:16px">
+      <h3 style="margin-bottom:8px">선수 등록 (관리자)</h3>
+      <p class="hint">아직 내전 기록이 없는 새 멤버를 Riot ID로 미리 등록해. 첫 내전이 올라오면 기록과 자동으로 합쳐져.</p>
+      <div class="toolbar"><input id="newRiot" placeholder="닉네임#태그"><button id="addPlayer">선수 등록하기</button><span id="addMsg" class="muted"></span></div>
+    </div>
+    <div class="panel" style="margin-top:16px">
       <h3 style="margin-bottom:8px">점수 계산 방식</h3>
       <p class="hint" style="margin:0">시작 점수 = 솔랭 티어 환산(주 라인 0 / 부 라인 −100 / 그 외 −250) → 내전 결과로 라인별 Elo 갱신.
       퍼포먼스 = 같은 라인 그룹 기록과 비교한 점수(50이 평균). 등급 = 최고 라인 점수의 그룹 내 위치(S·A·B·C·D, 코스트 5~1).</p>
     </div>`;
   $("#saveToken").onclick = () => { store.set("adminToken", $("#adminToken").value.trim()); $("#tokMsg").textContent = "저장했어"; };
+  $("#addPlayer").onclick = async () => {
+    const m = $("#addMsg");
+    try {
+      const r = await api("/api/admin/players", { method: "POST", body: JSON.stringify({ riot_id: $("#newRiot").value }) });
+      await refresh();
+      m.className = "muted"; m.textContent = r.added ? "등록했어" : "이미 있는 선수야";
+    } catch (e) { m.className = "err"; m.textContent = e.message; }
+  };
+}
+
+// ================= toast & dialog =================
+let toastTimer;
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg; t.classList.add("on");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("on"), 2600);
+}
+function openDialog(html) {
+  const d = $("#dialog"), box = $(".dialog-box", d);
+  box.innerHTML = html; d.hidden = false;
+  // focus the input or the safe action — never a destructive button
+  const first = $("input", box) || $("button.primary", box) || $(".dlg-actions button", box); if (first) first.focus();
+  d.onclick = (e) => { if (e.target === d) closeDialog(); };
+  return box;
+}
+function closeDialog() { $("#dialog").hidden = true; }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#dialog").hidden) closeDialog(); });
+
+// ================= schedule =================
+const KST_FMT = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" });
+const whenText = (iso) => KST_FMT.format(new Date(iso));
+const dday = (iso) => {
+  const kst = (d) => new Date(d.toLocaleString("en-US", { timeZone: "Asia/Seoul" })).setHours(0, 0, 0, 0);
+  const n = Math.round((kst(new Date(iso)) - kst(new Date())) / 86400000);
+  return n === 0 ? "오늘" : n === 1 ? "내일" : `D-${n}`;
+};
+const isManual = (pu) => pu.startsWith("manual:");
+const playerOf = (pu) => BY_ID[pu] || { puuid: pu, game_name: "알 수 없는 선수", tag_line: "", grade: "D", lanes: {} };
+function rosterRow(pu, num, { cancel = null, flash = false } = {}) {
+  const p = playerOf(pu);
+  const tier = isManual(pu) ? `<span class="muted">새 멤버 · 기록 없음</span>` : soloText(p.solo);
+  return `<div class="roster-row ${flash ? "flash" : ""}" data-puuid="${esc(pu)}">
+    <span class="num">${num}</span>
+    <span class="grade ${p.grade}" style="width:28px;height:28px">${p.grade}</span>
+    <div class="who"><span class="nm">${pname(p)}</span> <span class="tagline">#${esc(p.tag_line)}</span><div class="tier">${tier}</div></div>
+    <div class="pills">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}${LANE_KO[p.sub_pos]}</span>` : ""}</div>
+    ${cancel ? `<button class="ghost sm" data-cancel="${esc(pu)}" data-event="${cancel}" aria-label="${pname(p)} 신청 취소">취소</button>` : ""}
+  </div>`;
+}
+let flashIds = new Set();
+async function renderSchedule() {
+  const [evs] = await Promise.all([api("/api/events"), refresh()]);
+  const admin = !!store.get("adminToken");
+  const me = store.get("naejeonMe");
+  view.innerHTML = `<div class="sched">
+    <h2>내전 일정</h2>
+    <p class="hint">신청한 순서대로 10명까지 참가 확정이고, 그 뒤는 대기 명단이야. 확정자가 빠지면 대기 1번이 자동으로 올라가. 신청과 취소는 내전 시작 시각에 마감돼.</p>
+    ${evs.map((e) => {
+      const left = e.capacity - e.confirmed.length;
+      const mineC = e.confirmed.some((x) => x.puuid === me), mineW = e.waitlist.some((x) => x.puuid === me);
+      const btn = mineC ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">신청 취소</button>`
+        : mineW ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">대기 취소</button>`
+        : left > 0 ? `<button class="ev-btn primary" data-signup="${e.id}">참가 신청하기</button>`
+        : `<button class="ev-btn" data-signup="${e.id}">대기 신청하기</button>`;
+      const counts = LANES.map((l) => [l, e.confirmed.filter((x) => playerOf(x.puuid).main_pos === l).length]);
+      const confirmedRows = Array.from({ length: e.capacity }, (_, i) => e.confirmed[i]
+        ? rosterRow(e.confirmed[i].puuid, i + 1, { cancel: e.id, flash: flashIds.has(e.confirmed[i].puuid) })
+        : `<div class="roster-row empty"><span class="num">${i + 1}</span><span class="muted">빈 자리</span></div>`).join("");
+      return `<section class="panel ev-card" aria-label="${esc(e.title)} ${whenText(e.starts_at)}">
+        <div class="ev-head">
+          <div><div class="ev-kind">${esc(e.title)} · ${dday(e.starts_at)}</div><div class="ev-when">${whenText(e.starts_at)}</div></div>
+          <div class="seats">${left > 0 ? `<div class="lbl">남은 자리</div><div class="big">${left}<span class="of"> / ${e.capacity}</span></div>`
+            : `<div class="big">마감</div><div class="lbl">대기 ${e.waitlist.length}명</div>`}</div>
+        </div>
+        ${btn}
+        ${mineC || mineW ? `<button class="linkish" data-signup="${e.id}">다른 사람 신청하기</button>` : ""}
+        <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}</h4>
+          <span class="pos-sum" title="참가 확정자의 주 포지션 수">주 포지션 ${counts.map(([l, n]) => `<span class="${n ? "" : "zero"}">${laneIcon(l)}${n}</span>`).join("")}</span></div>
+        <div class="roster">${confirmedRows}</div>
+        ${e.confirmed.length === e.capacity ? `<a class="btn team-link" href="#/teams/${encodeURIComponent(e.confirmed.map((x) => x.puuid).join(","))}">이 10명으로 팀 짜기 →</a>` : ""}
+        <div class="ev-sec"><h4>대기 명단 ${e.waitlist.length}</h4></div>
+        <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel: e.id })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>
+        ${admin && e.kind === "extra" ? `<div style="text-align:right;margin-top:12px"><button class="ghost sm" data-del-event="${e.id}">이 내전 삭제</button></div>` : ""}
+      </section>`;
+    }).join("")}
+    ${admin ? `<div style="text-align:right"><button id="newEvent">추가 내전 만들기</button></div>` : ""}
+  </div>`;
+  flashIds = new Set();
+  const byId = Object.fromEntries(evs.map((e) => [String(e.id), e]));
+  $$("[data-signup]").forEach((b) => b.addEventListener("click", () => signupDialog(byId[b.dataset.signup])));
+  $$("[data-cancel]").forEach((b) => b.addEventListener("click", () => cancelDialog(byId[b.dataset.event], b.dataset.cancel)));
+  $$("[data-del-event]").forEach((b) => b.addEventListener("click", () => deleteEventDialog(byId[b.dataset.delEvent])));
+  const ne = $("#newEvent"); if (ne) ne.addEventListener("click", newEventDialog);
+}
+
+function signupDialog(ev) {
+  const taken = new Set([...ev.confirmed, ...ev.waitlist].map((x) => x.puuid));
+  const full = ev.confirmed.length >= ev.capacity;
+  const box = openDialog(`<h3 class="dlg-title">${full ? "대기 신청" : "참가 신청"}</h3>
+    <p class="hint" style="margin:2px 0 12px">${whenText(ev.starts_at)} · ${full ? `지금 신청하면 대기 ${ev.waitlist.length + 1}번이야` : `남은 자리 ${ev.capacity - ev.confirmed.length}석`}</p>
+    <input id="sq" placeholder="내 소환사명 검색" autocomplete="off" style="width:100%">
+    <p class="hint" style="font-size:12px;margin:6px 0 0">목록에 없으면 <b>닉네임#태그</b>로 적어줘. 새 멤버로 추가돼.</p>
+    <div id="sres" class="sres"></div><p id="serr" class="err"></p>
+    <div class="dlg-actions"><button id="sclose" class="ghost">닫기</button></div>`);
+  const draw = () => {
+    const raw = $("#sq", box).value.trim(), q = raw.toLowerCase();
+    const list = PLAYERS.filter((p) => !taken.has(p.puuid) && (!q || (p.nickname || "").toLowerCase().includes(q) || `${p.game_name}#${p.tag_line}`.toLowerCase().includes(q))).slice(0, 8);
+    const exact = q.includes("#") && PLAYERS.some((p) => `${p.game_name}#${p.tag_line}`.toLowerCase() === q);
+    $("#sres", box).innerHTML = list.map((p) => `<button class="res-row" data-pick="${esc(p.puuid)}">${rosterRow(p.puuid, "")}</button>`).join("")
+      + (q.includes("#") && !exact ? `<button class="res-row new" data-new="${esc(raw)}"><b>‘${esc(raw)}’</b> 새 멤버로 신청하기</button>` : "")
+      + (!list.length && !q.includes("#") ? `<p class="muted" style="margin:10px 2px">검색 결과가 없어.</p>` : "");
+    $$("[data-pick], [data-new]", box).forEach((b) => b.addEventListener("click", () => submit(b)));
+  };
+  const submit = async (b) => {
+    $$(".res-row", box).forEach((x) => (x.disabled = true));
+    const old = b.innerHTML; b.innerHTML = `<span class="muted" style="padding:6px">신청 중…</span>`;
+    try {
+      const res = await api(`/api/events/${ev.id}/signup`, { method: "POST", body: JSON.stringify(b.dataset.pick ? { puuid: b.dataset.pick } : { riot_id: b.dataset.new }) });
+      store.set("naejeonMe", res.puuid);
+      closeDialog();
+      toast(res.status === "confirmed" ? "참가 신청했어" : `대기 ${res.number}번으로 신청했어`);
+      flashIds = new Set([res.puuid]);
+      renderSchedule();
+    } catch (e) {
+      $("#serr", box).textContent = e.message;
+      b.innerHTML = old; $$(".res-row", box).forEach((x) => (x.disabled = false));
+    }
+  };
+  $("#sq", box).addEventListener("input", draw);
+  $("#sclose", box).onclick = closeDialog;
+  draw();
+}
+
+function cancelDialog(ev, pu) {
+  const p = playerOf(pu);
+  const idx = ev.confirmed.findIndex((x) => x.puuid === pu);
+  const next = idx >= 0 && ev.waitlist[0] ? playerOf(ev.waitlist[0].puuid) : null;
+  const box = openDialog(`<h3 class="dlg-title">${pname(p)} 신청을 취소할까?</h3>
+    <p class="hint" style="margin:6px 0 0">${idx >= 0 ? `참가 확정 ${idx + 1}번 자리가 빠져.` : "대기 명단에서 빠지고 뒷사람이 한 칸씩 앞으로 와."}
+    ${next ? `<br>대기 1번 <b style="color:var(--text)">${pname(next)}</b>이(가) 대신 참가하게 돼.` : ""}</p>
+    <p id="cerr" class="err"></p>
+    <div class="dlg-actions"><button id="ckeep" class="ghost">그만두기</button><button id="cgo" class="danger">신청 취소하기</button></div>`);
+  $("#ckeep", box).onclick = closeDialog;
+  $("#cgo", box).onclick = async () => {
+    const b = $("#cgo", box); b.disabled = true; b.textContent = "취소 중…";
+    try {
+      const res = await api(`/api/events/${ev.id}/signup/${encodeURIComponent(pu)}`, { method: "DELETE" });
+      if (store.get("naejeonMe") === pu) store.set("naejeonMe", "");
+      closeDialog();
+      toast(res.promoted ? `취소했어. ${pname(playerOf(res.promoted))}이(가) 참가로 올라갔어` : "신청을 취소했어");
+      flashIds = new Set(res.promoted ? [res.promoted] : []);
+      renderSchedule();
+    } catch (e) { $("#cerr", box).textContent = e.message; b.disabled = false; b.textContent = "신청 취소하기"; }
+  };
+}
+
+function newEventDialog() {
+  const d = new Date(new Date(Date.now() + 86400000).toLocaleString("en-US", { timeZone: "Asia/Seoul" }));
+  const def = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T21:00`;
+  const box = openDialog(`<h3 class="dlg-title">추가 내전 만들기</h3>
+    <p class="hint" style="margin:2px 0 12px">한국 시간 기준이야. 정원 10명과 대기 명단은 따로 받아.</p>
+    <label class="fld">날짜와 시간<input id="nt" type="datetime-local" value="${def}" step="600"></label>
+    <label class="fld">이름 (선택)<input id="nn" placeholder="추가 내전" maxlength="40"></label>
+    <p id="nerr" class="err"></p>
+    <div class="dlg-actions"><button id="nclose" class="ghost">닫기</button><button id="ngo" class="primary">추가 내전 만들기</button></div>`);
+  $("#nclose", box).onclick = closeDialog;
+  $("#ngo", box).onclick = async () => {
+    const b = $("#ngo", box); b.disabled = true; b.textContent = "만드는 중…";
+    try {
+      await api("/api/admin/events", { method: "POST", body: JSON.stringify({ starts_at: $("#nt", box).value, title: $("#nn", box).value }) });
+      closeDialog(); toast("추가 내전을 만들었어"); renderSchedule();
+    } catch (e) { $("#nerr", box).textContent = e.message; b.disabled = false; b.textContent = "추가 내전 만들기"; }
+  };
+}
+
+function deleteEventDialog(ev) {
+  const n = ev.confirmed.length + ev.waitlist.length;
+  const box = openDialog(`<h3 class="dlg-title">${esc(ev.title)}을(를) 삭제할까?</h3>
+    <p class="hint" style="margin:6px 0 0">${whenText(ev.starts_at)}${n ? ` · 신청한 ${n}명의 신청도 같이 지워져.` : ""}</p>
+    <p id="derr" class="err"></p>
+    <div class="dlg-actions"><button id="dkeep" class="ghost">그만두기</button><button id="dgo" class="danger">내전 삭제하기</button></div>`);
+  $("#dkeep", box).onclick = closeDialog;
+  $("#dgo", box).onclick = async () => {
+    try { await api(`/api/admin/events/${ev.id}`, { method: "DELETE" }); closeDialog(); toast("내전을 삭제했어"); renderSchedule(); }
+    catch (e) { $("#derr", box).textContent = e.message; }
+  };
 }
 
 // ================= router =================
 async function route() {
   hideTip();
-  const [, page = "players", arg] = (location.hash || "#/players").split("/");
+  const [, page = "players", rawArg] = (location.hash || "#/players").split("/");
+  const arg = rawArg ? decodeURIComponent(rawArg) : rawArg;
   $$("nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === (page === "p" ? "players" : page)));
   try {
     if (page === "p" && arg) await renderPlayer(arg);
     else if (page === "teams") renderTeams(arg);
     else if (page === "games") await renderGames(arg);
+    else if (page === "schedule") await renderSchedule();
     else if (page === "settings") renderSettings();
     else renderPlayers();
   } catch (e) { view.innerHTML = `<p class="down">${esc(e.message)}</p>`; }
