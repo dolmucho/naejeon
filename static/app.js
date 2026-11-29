@@ -716,7 +716,7 @@ async function renderGames(openId) {
     const team = (t) => g.parts.filter((p) => p.team === t);
     const roster = (t) => `<div class="mini-team">${team(t).map((p) => `<span class="${p.badge ? "hl" : ""}">${champImg(p.champion_id, "xs")}<span class="nm">${esc(p.name)}</span></span>`).join("")}</div>`;
     const k100 = s[100]?.kills ?? team(100).reduce((a, p) => a + p.kills, 0), k200 = s[200]?.kills ?? team(200).reduce((a, p) => a + p.kills, 0);
-    return `<div class="match ${blueWin ? "bw" : "rw"} ${g.excluded ? "excluded" : ""}" data-game="${g.game_id}">
+    return `<div class="match ${blueWin ? "bw" : "rw"} ${g.excluded || g.pending ? "excluded" : ""}" data-game="${g.game_id}">
       <div class="match-head" role="button" tabindex="0" aria-expanded="false">
         <span class="stripe"></span>
         <div class="m-meta"><b style="color:${blueWin ? COL.blue : COL.red}">${blueWin ? "블루 승리" : "레드 승리"}</b>
@@ -725,8 +725,8 @@ async function renderGames(openId) {
           ${s[100] ? `<span class="muted">골드 ${kfmt(s[100].gold)} : ${kfmt(s[200].gold)}</span>` : ""}</div>
         ${starCard(g.mvp, "MVP")}${starCard(g.ace, "ACE")}
         <div class="m-teams">${roster(100)}${roster(200)}</div>
-        <div class="m-flags">${g.lane_confident ? "" : '<span class="flag warn">라인 확인</span>'}${g.excluded ? '<span class="flag warn">집계 제외</span>' : ""}
-          ${admin ? `<button class="ghost sm" data-exclude="${g.game_id}" data-val="${g.excluded ? 0 : 1}">${g.excluded ? "집계 포함" : "집계 제외"}</button>` : ""}<span class="chev">⌄</span></div>
+        <div class="m-flags">${g.pending ? `<span class="flag warn">확인 대기</span>${admin ? `<button class="primary sm" data-approve="${g.game_id}" data-val="1">반영</button><button class="ghost sm" data-approve="${g.game_id}" data-val="0">제외</button>` : ""}` : ""}${g.lane_confident ? "" : '<span class="flag warn">라인 확인</span>'}${g.excluded ? '<span class="flag warn">집계 제외</span>' : ""}
+          ${admin && !g.pending ? `<button class="ghost sm" data-exclude="${g.game_id}" data-val="${g.excluded ? 0 : 1}">${g.excluded ? "집계 포함" : "집계 제외"}</button>` : ""}<span class="chev">⌄</span></div>
       </div>
       <div class="match-body">
         ${teamBlock(g, g.winner === 200 ? 200 : 100, admin)}${teamBlock(g, g.winner === 200 ? 100 : 200, admin)}
@@ -749,6 +749,10 @@ async function renderGames(openId) {
   $$("[data-exclude]").forEach((b) => b.addEventListener("click", async () => {
     await api("/api/admin/exclude", { method: "POST", body: JSON.stringify({ game_id: +b.dataset.exclude, excluded: b.dataset.val === "1" }) });
     renderGames();
+  }));
+  $$("[data-approve]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/api/admin/approve", { method: "POST", body: JSON.stringify({ game_id: +b.dataset.approve, approve: b.dataset.val === "1" }) });
+    toast(b.dataset.val === "1" ? "반영했어" : "제외했어"); renderGames();
   }));
   $$(".lane-sel").forEach((s) => s.addEventListener("change", async () => {
     await api("/api/admin/lane", { method: "POST", body: JSON.stringify({ game_id: +s.dataset.game, puuid: s.dataset.puuid, lane: s.value }) });

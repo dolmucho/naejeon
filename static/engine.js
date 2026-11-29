@@ -96,7 +96,7 @@ const Engine = (() => {
       if (!solos[pu] && rawSolo[pu]) { solos[pu] = rawSolo[pu]; soloFrom[pu] = pu; }
     }
     const gm = Object.fromEntries(data.games.map((g) => [g.game_id, g]));
-    const rows = data.parts.filter((p) => gm[p.game_id] && !gm[p.game_id].excluded)
+    const rows = data.parts.filter((p) => gm[p.game_id] && !gm[p.game_id].excluded && !gm[p.game_id].pending)
       .map((p) => ({ ...p, acct: p.puuid, puuid: M(p.puuid), duration: gm[p.game_id].duration, created_at: gm[p.game_id].created_at }))
       .sort(cmpGame);
     perfScores(rows);
