@@ -584,50 +584,130 @@ function rosterRow(pu, num, { cancel = null, flash = false } = {}) {
   </div>`;
 }
 let flashIds = new Set();
+// ---- calendar state (Korea time) ----
+const KST_OFF = 9 * 3600e3;
+const kstOf = (ms) => { const d = new Date(ms + KST_OFF); return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), wd: d.getUTCDay() }; };
+const dayKey = (y, m, d) => `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+const keyOfIso = (iso) => { const k = kstOf(new Date(iso).getTime()); return dayKey(k.y, k.m, k.d); };
+const todayKey = () => { const k = kstOf(Date.now()); return dayKey(k.y, k.m, k.d); };
+const HM_FMT = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
+const hm = (iso) => HM_FMT.format(new Date(iso));
+const WD = ["일", "월", "화", "수", "목", "금", "토"];
+const dayTitle = (key) => { const [y, m, d] = key.split("-").map(Number); return `${m}월 ${d}일 (${WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`; };
+const isPast = (iso) => new Date(iso).getTime() <= Date.now();
+let cal = null;      // { y, m } month on screen
+let selDay = null;   // 'YYYY-MM-DD'
+
+function eventCard(e, me, admin) {
+  const closed = isPast(e.starts_at);
+  const left = e.capacity - e.confirmed.length;
+  const mineC = e.confirmed.some((x) => x.puuid === me), mineW = e.waitlist.some((x) => x.puuid === me);
+  const btn = closed ? ""
+    : mineC ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">신청 취소</button>`
+    : mineW ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">대기 취소</button>`
+    : left > 0 ? `<button class="ev-btn primary" data-signup="${e.id}">참가 신청하기</button>`
+    : `<button class="ev-btn" data-signup="${e.id}">대기 신청하기</button>`;
+  const cancel = closed ? null : e.id;
+  const counts = LANES.map((l) => [l, e.confirmed.filter((x) => playerOf(x.puuid).main_pos === l).length]);
+  const confirmedRows = Array.from({ length: e.capacity }, (_, i) => e.confirmed[i]
+    ? rosterRow(e.confirmed[i].puuid, i + 1, { cancel, flash: flashIds.has(e.confirmed[i].puuid) })
+    : `<div class="roster-row empty"><span class="num">${i + 1}</span><span class="muted">빈 자리</span></div>`).join("");
+  const seats = closed ? `<div class="big">종료</div><div class="lbl">${e.confirmed.length}명 참가</div>`
+    : left > 0 ? `<div class="lbl">남은 자리</div><div class="big">${left}<span class="of"> / ${e.capacity}</span></div>`
+    : `<div class="big">마감</div><div class="lbl">대기 ${e.waitlist.length}명</div>`;
+  return `<section class="panel ev-card ${closed ? "closed" : ""}" aria-label="${esc(e.title)} ${whenText(e.starts_at)}">
+    <div class="ev-head">
+      <div><div class="ev-kind">${esc(e.title)}${closed ? "" : ` · ${dday(e.starts_at)}`}${e.opened_by ? ` · 개설 ${esc(e.opened_by)}` : ""}</div><div class="ev-when">${whenText(e.starts_at)}</div></div>
+      <div class="seats">${seats}</div>
+    </div>
+    ${btn}
+    ${!closed && (mineC || mineW) ? `<button class="linkish" data-signup="${e.id}">다른 사람 신청하기</button>` : ""}
+    <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}</h4>
+      <span class="pos-sum" title="참가 확정자의 주 포지션 수">주 포지션 ${counts.map(([l, n]) => `<span class="${n ? "" : "zero"}">${laneIcon(l)}${n}</span>`).join("")}</span></div>
+    <div class="roster">${confirmedRows}</div>
+    ${e.confirmed.length === e.capacity && (!closed || e.teams) ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}
+    ${closed && !e.waitlist.length ? "" : `<div class="ev-sec"><h4>대기 명단 ${e.waitlist.length}</h4></div>
+    <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>`}
+    ${admin ? `<div style="text-align:right;margin-top:12px"><button class="ghost sm" data-del-event="${e.id}">이 내전 삭제</button></div>` : ""}
+  </section>`;
+}
+
+function calendarHtml(byDay) {
+  const { y, m } = cal;
+  const first = new Date(Date.UTC(y, m, 1)).getUTCDay();
+  const start = Date.UTC(y, m, 1 - first);
+  const today = todayKey();
+  const cells = Array.from({ length: 42 }, (_, i) => {
+    const dt = new Date(start + i * 86400000);
+    const k = dayKey(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
+    const evs = byDay[k] || [];
+    const cls = [dt.getUTCMonth() !== m && "other", k === today && "today", k === selDay && "sel", k < today && "past", evs.length && "has", dt.getUTCDay() === 0 && "sun", dt.getUTCDay() === 6 && "sat"].filter(Boolean).join(" ");
+    const label = `${dayTitle(k)}${evs.length ? `, 내전 ${evs.length}개` : ""}`;
+    return `<button class="cal-cell ${cls}" data-day="${k}" aria-label="${label}" aria-pressed="${k === selDay}">
+      <span class="cal-d">${dt.getUTCDate()}</span>
+      ${evs.slice(0, 2).map((e) => `<span class="cal-ev ${e.confirmed.length >= e.capacity ? "full" : ""}">${hm(e.starts_at)}<b>${e.confirmed.length}/${e.capacity}</b></span>`).join("")}
+      ${evs.length > 2 ? `<span class="cal-more">+${evs.length - 2}</span>` : ""}
+    </button>`;
+  }).join("");
+  // trim a trailing week that is entirely next month
+  return `<div class="cal-head">
+      <button class="ghost sm" data-cal="-1" aria-label="이전 달">‹</button>
+      <b>${y}년 ${m + 1}월</b>
+      <button class="ghost sm" data-cal="1" aria-label="다음 달">›</button>
+      <button class="ghost sm" data-cal="0" style="margin-left:auto">오늘</button>
+    </div>
+    <div class="cal-grid">${WD.map((w, i) => `<span class="cal-wd ${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</span>`).join("")}${cells}</div>`;
+}
+
 async function renderSchedule() {
-  const [evs] = await Promise.all([api("/api/events"), refresh()]);
+  const upcomingP = api("/api/events");
+  if (!cal) {
+    const up = await upcomingP;
+    selDay = up.length ? keyOfIso(up[0].starts_at) : todayKey();
+    const [y, m] = selDay.split("-").map(Number);
+    cal = { y, m: m - 1 };
+  }
+  const from = new Date(Date.UTC(cal.y, cal.m, 1) - 6 * 86400000 - KST_OFF).toISOString();
+  const to = new Date(Date.UTC(cal.y, cal.m + 1, 1) + 14 * 86400000 - KST_OFF).toISOString();
+  const [monthEvs, upcoming] = await Promise.all([
+    api(`/api/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`), upcomingP, refresh()]);
   const admin = !!store.get("adminToken");
   const me = store.get("naejeonMe");
-  view.innerHTML = `<div class="sched">
+  const byDay = {};
+  for (const e of monthEvs) (byDay[keyOfIso(e.starts_at)] ||= []).push(e);
+  const dayEvs = byDay[selDay] || [];
+  const pastDay = selDay < todayKey();
+  view.innerHTML = `
     <h2>내전 일정</h2>
-    <p class="hint">신청한 순서대로 10명까지 참가 확정이고, 그 뒤는 대기 명단이야. 확정자가 빠지면 대기 1번이 자동으로 올라가. 신청과 취소는 내전 시작 시각에 마감돼.</p>
-    ${evs.map((e) => {
-      const left = e.capacity - e.confirmed.length;
-      const mineC = e.confirmed.some((x) => x.puuid === me), mineW = e.waitlist.some((x) => x.puuid === me);
-      const btn = mineC ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">신청 취소</button>`
-        : mineW ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">대기 취소</button>`
-        : left > 0 ? `<button class="ev-btn primary" data-signup="${e.id}">참가 신청하기</button>`
-        : `<button class="ev-btn" data-signup="${e.id}">대기 신청하기</button>`;
-      const counts = LANES.map((l) => [l, e.confirmed.filter((x) => playerOf(x.puuid).main_pos === l).length]);
-      const confirmedRows = Array.from({ length: e.capacity }, (_, i) => e.confirmed[i]
-        ? rosterRow(e.confirmed[i].puuid, i + 1, { cancel: e.id, flash: flashIds.has(e.confirmed[i].puuid) })
-        : `<div class="roster-row empty"><span class="num">${i + 1}</span><span class="muted">빈 자리</span></div>`).join("");
-      return `<section class="panel ev-card" aria-label="${esc(e.title)} ${whenText(e.starts_at)}">
-        <div class="ev-head">
-          <div><div class="ev-kind">${esc(e.title)} · ${dday(e.starts_at)}</div><div class="ev-when">${whenText(e.starts_at)}</div></div>
-          <div class="seats">${left > 0 ? `<div class="lbl">남은 자리</div><div class="big">${left}<span class="of"> / ${e.capacity}</span></div>`
-            : `<div class="big">마감</div><div class="lbl">대기 ${e.waitlist.length}명</div>`}</div>
-        </div>
-        ${btn}
-        ${mineC || mineW ? `<button class="linkish" data-signup="${e.id}">다른 사람 신청하기</button>` : ""}
-        <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}</h4>
-          <span class="pos-sum" title="참가 확정자의 주 포지션 수">주 포지션 ${counts.map(([l, n]) => `<span class="${n ? "" : "zero"}">${laneIcon(l)}${n}</span>`).join("")}</span></div>
-        <div class="roster">${confirmedRows}</div>
-        ${e.confirmed.length === e.capacity ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}
-        <div class="ev-sec"><h4>대기 명단 ${e.waitlist.length}</h4></div>
-        <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel: e.id })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>
-        ${admin && e.kind === "extra" ? `<div style="text-align:right;margin-top:12px"><button class="ghost sm" data-del-event="${e.id}">이 내전 삭제</button></div>` : ""}
-      </section>`;
-    }).join("")}
-    ${admin ? `<div style="text-align:right"><button id="newEvent">추가 내전 만들기</button></div>` : ""}
-  </div>`;
+    <p class="hint">달력에서 날짜를 골라 내전을 열거나 신청해. 신청 순서대로 10명까지 참가 확정이고 그 뒤는 대기야. 확정자가 빠지면 대기 1번이 올라가고, 신청·취소는 시작 시각에 마감돼.</p>
+    ${upcoming.length ? `<div class="up-strip" aria-label="다가오는 내전">${upcoming.slice(0, 8).map((e) => `<button class="up-chip ${keyOfIso(e.starts_at) === selDay ? "on" : ""}" data-goto="${keyOfIso(e.starts_at)}">
+        <span>${dayTitle(keyOfIso(e.starts_at))} ${hm(e.starts_at)}</span><b>${e.confirmed.length >= e.capacity ? "마감" : `${e.confirmed.length}/${e.capacity}`}</b></button>`).join("")}</div>` : ""}
+    <div class="sched-wrap">
+      <div class="panel cal">${calendarHtml(byDay)}</div>
+      <div class="sched-day">
+        <div class="day-head"><h3 class="day-title">${dayTitle(selDay)}</h3>
+          ${pastDay ? "" : `<button class="primary" id="openEvent">이 날 내전 열기</button>`}</div>
+        ${dayEvs.length ? dayEvs.map((e) => eventCard(e, me, admin)).join("")
+          : `<div class="panel empty-day"><p class="muted" style="margin:0">${pastDay ? "이 날은 내전이 없었어." : "이 날은 아직 내전이 없어. ‘이 날 내전 열기’로 열 수 있어."}</p></div>`}
+      </div>
+    </div>`;
   flashIds = new Set();
-  const byId = Object.fromEntries(evs.map((e) => [String(e.id), e]));
+  const byId = Object.fromEntries(monthEvs.map((e) => [String(e.id), e]));
+  const go = (key) => { selDay = key; const [y, m] = key.split("-").map(Number); cal = { y, m: m - 1 }; renderSchedule(); };
+  $$("[data-day]").forEach((b) => b.addEventListener("click", () => go(b.dataset.day)));
+  $$("[data-goto]").forEach((b) => b.addEventListener("click", () => go(b.dataset.goto)));
+  $$("[data-cal]").forEach((b) => b.addEventListener("click", () => {
+    const dlt = +b.dataset.cal;
+    if (!dlt) return go(todayKey());
+    const d = new Date(Date.UTC(cal.y, cal.m + dlt, 1));
+    cal = { y: d.getUTCFullYear(), m: d.getUTCMonth() };
+    renderSchedule();
+  }));
   $$("[data-signup]").forEach((b) => b.addEventListener("click", () => signupDialog(byId[b.dataset.signup])));
   $$("[data-cancel]").forEach((b) => b.addEventListener("click", () => cancelDialog(byId[b.dataset.event], b.dataset.cancel)));
   $$("[data-del-event]").forEach((b) => b.addEventListener("click", () => deleteEventDialog(byId[b.dataset.delEvent])));
-  const ne = $("#newEvent"); if (ne) ne.addEventListener("click", newEventDialog);
-  $$("[data-teams]").forEach((el) => renderEventTeams(el, byId[el.dataset.teams], admin));
+  const oe = $("#openEvent"); if (oe) oe.addEventListener("click", () => openEventDialog(selDay));
+  $$("[data-teams]").forEach((el) => renderEventTeams(el, byId[el.dataset.teams], admin && !isPast(byId[el.dataset.teams].starts_at)));
 }
 
 // 10 confirmed → auto team options; admin can lock one so it stops moving when ratings change
@@ -728,22 +808,26 @@ function cancelDialog(ev, pu) {
   };
 }
 
-function newEventDialog() {
-  const d = new Date(new Date(Date.now() + 86400000).toLocaleString("en-US", { timeZone: "Asia/Seoul" }));
-  const def = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T21:00`;
-  const box = openDialog(`<h3 class="dlg-title">추가 내전 만들기</h3>
-    <p class="hint" style="margin:2px 0 12px">한국 시간 기준이야. 정원 10명과 대기 명단은 따로 받아.</p>
-    <label class="fld">날짜와 시간<input id="nt" type="datetime-local" value="${def}" step="600"></label>
-    <label class="fld">이름 (선택)<input id="nn" placeholder="추가 내전" maxlength="40"></label>
-    <p id="nerr" class="err"></p>
-    <div class="dlg-actions"><button id="nclose" class="ghost">닫기</button><button id="ngo" class="primary">추가 내전 만들기</button></div>`);
-  $("#nclose", box).onclick = closeDialog;
-  $("#ngo", box).onclick = async () => {
-    const b = $("#ngo", box); b.disabled = true; b.textContent = "만드는 중…";
+function openEventDialog(day) {
+  const names = [...new Set(PLAYERS.map((p) => p.nickname || p.game_name))];
+  const box = openDialog(`<h3 class="dlg-title">${dayTitle(day)} 내전 열기</h3>
+    <p class="hint" style="margin:2px 0 12px">한국 시간 기준이야. 정원 10명, 넘치면 대기 명단으로 받아.</p>
+    <label class="fld">시작 시간<input id="ot" type="time" value="23:00" step="600"></label>
+    <label class="fld">이름 (선택)<input id="on" placeholder="내전" maxlength="40"></label>
+    <label class="fld">여는 사람<input id="ob" list="ob-list" placeholder="내 이름" maxlength="20" value="${esc(store.get("naejeonOpener"))}"></label>
+    <datalist id="ob-list">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+    <p id="oerr" class="err"></p>
+    <div class="dlg-actions"><button id="oclose" class="ghost">닫기</button><button id="ogo" class="primary">내전 열기</button></div>`);
+  $("#oclose", box).onclick = closeDialog;
+  $("#ogo", box).onclick = async () => {
+    const b = $("#ogo", box), opener = $("#ob", box).value.trim();
+    if (!opener) { $("#oerr", box).textContent = "여는 사람 이름을 적어줘"; return; }
+    b.disabled = true; b.textContent = "여는 중…";
     try {
-      await api("/api/admin/events", { method: "POST", body: JSON.stringify({ starts_at: $("#nt", box).value, title: $("#nn", box).value }) });
-      closeDialog(); toast("추가 내전을 만들었어"); renderSchedule();
-    } catch (e) { $("#nerr", box).textContent = e.message; b.disabled = false; b.textContent = "추가 내전 만들기"; }
+      await api("/api/events", { method: "POST", body: JSON.stringify({ starts_at: `${day}T${$("#ot", box).value}`, title: $("#on", box).value, opened_by: opener }) });
+      store.set("naejeonOpener", opener);
+      closeDialog(); toast("내전을 열었어"); renderSchedule();
+    } catch (e) { $("#oerr", box).textContent = e.message; b.disabled = false; b.textContent = "내전 열기"; }
   };
 }
 
