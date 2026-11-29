@@ -323,7 +323,7 @@ function renderPlayers() {
   let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || p.game_name.toLowerCase().includes(q));
   if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_pos === laneFilter).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
   view.innerHTML = `
-    <div class="panel-head"><div><h2>선수</h2><p class="hint" style="margin:0">${PLAYERS.length}명 · 등급은 그룹 안에서의 상대 위치야</p></div></div>
+    <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2></div>
     <div class="toolbar">
       <input id="search" placeholder="이름 검색" value="${esc(search)}" style="flex:1;min-width:160px;max-width:280px">
       <div class="seg">${["", ...LANES].map((l) => `<button data-lane="${l}" class="${laneFilter === l ? "on" : ""}">${l ? laneIcon(l) + LANE_KO[l] : "전체"}</button>`).join("")}</div>
@@ -352,55 +352,143 @@ function renderPlayers() {
   $$(".seg button").forEach((b) => b.addEventListener("click", () => { laneFilter = b.dataset.lane; renderPlayers(); }));
 }
 
+// ---- player page (lol.ps summoner page style) ----
+const emblem = (t) => `${CDRAGON}/rcp-fe-lol-static-assets/global/default/images/ranked-mini-crests/${t.toLowerCase()}.svg`;
+const wrCls = (w, n) => (n && w / n >= 0.6 ? "wr-hi" : n && w / n < 0.4 ? "wr-lo" : "");
+
+function donut(w, l) {
+  const n = w + l, r = 34, c = 2 * Math.PI * r, f = n ? w / n : 0;
+  return `<svg class="donut" viewBox="0 0 84 84" role="img" aria-label="승률 ${Math.round(f * 100)}%">
+    <circle cx="42" cy="42" r="${r}" fill="none" stroke="${COL.red}" stroke-width="9"/>
+    <circle cx="42" cy="42" r="${r}" fill="none" stroke="${COL.blue}" stroke-width="9" stroke-dasharray="${(f * c).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 42 42)"/>
+    <text x="42" y="47" text-anchor="middle" style="fill:var(--text);font-size:16px;font-weight:800">${n ? Math.round(f * 100) : 0}%</text></svg>`;
+}
+
+function soloCard(s) {
+  const t = s?.tier || s?.prev_tier;
+  return `<div class="panel side-card"><h3>솔로랭크</h3>
+    ${t ? `<div class="rank-row"><img class="emblem" src="${emblem(t)}" alt="">
+      <div>${s.tier ? `<div class="rank-tier">${tierText(s.tier, s.division)}</div><div class="rank-lp">${s.lp ?? 0} LP</div>`
+        : `<div class="rank-tier">언랭</div><div class="rank-lp muted">지난 시즌 ${tierText(s.prev_tier, s.prev_division)}</div>`}
+      ${s.wins != null ? `<div class="muted" style="font-size:12px">${s.wins}승${s.losses != null ? ` ${s.losses}패` : ""}</div>` : ""}</div></div>
+      ${s.highest_tier ? `<div class="muted" style="font-size:12px;margin-top:8px">시즌 최고 ${TIER_KO[s.highest_tier] || s.highest_tier}</div>` : ""}`
+      : `<p class="muted" style="margin:8px 0 0">솔랭 정보 없음</p>`}</div>`;
+}
+
+function naejeonCard(p) {
+  return `<div class="panel side-card"><h3>내전 점수</h3>
+    <div class="rank-row"><span class="grade lg ${p.grade}" style="width:56px;height:56px;font-size:28px;border-radius:14px">${p.grade}</span>
+      <div><div class="rank-tier">${laneIcon(p.best_lane)} ${p.best_rating}</div>
+      <div class="rank-lp">${LANE_KO[p.best_lane]} · 코스트 ${p.cost}</div>
+      <div style="font-size:12px">솔랭 대비 ${signed(p.delta)}</div></div></div>
+    <div class="mini-stats"><span><b>${p.games}</b>판</span><span><b>${p.wins}</b>승 <b>${p.games - p.wins}</b>패</span><span class="${wrCls(p.wins, p.games)}"><b>${pct(p.wins, p.games)}</b></span></div></div>`;
+}
+
+function champCard(rows) {
+  const by = {};
+  for (const r of rows) {
+    const c = (by[r.champion_id] ||= { id: r.champion_id, n: 0, w: 0, k: 0, d: 0, a: 0, cs: 0, min: 0 });
+    c.n++; c.w += r.win; c.k += r.kills; c.d += r.deaths; c.a += r.assists; c.cs += r.cs; c.min += (r.duration || 0) / 60;
+  }
+  const list = Object.values(by).sort((a, b) => b.n - a.n || b.w - a.w);
+  return `<div class="panel side-card"><h3>챔피언</h3>
+    ${list.length ? list.slice(0, 10).map((c) => {
+      const ratio = c.d ? ((c.k + c.a) / c.d).toFixed(2) : "Perfect";
+      return `<div class="champ-line">${champImg(c.id)}
+        <div class="cl-main"><b>${esc(champName(c.id))}</b><span class="muted">CS ${(c.cs / c.n).toFixed(0)} (${(c.cs / Math.max(c.min, 1)).toFixed(1)})</span></div>
+        <div class="cl-kda"><b class="${kdaCls({ kills: c.k, assists: c.a, deaths: c.d })}">${ratio}${c.d ? ":1" : ""}</b><span class="muted">${(c.k / c.n).toFixed(1)}/${(c.d / c.n).toFixed(1)}/${(c.a / c.n).toFixed(1)}</span></div>
+        <div class="cl-wr"><b class="${wrCls(c.w, c.n)}">${pct(c.w, c.n)}</b><span class="muted">${c.n}게임</span></div></div>`;
+    }).join("") : `<p class="muted" style="margin:8px 0 0">기록 없음</p>`}</div>`;
+}
+
+function laneCard(p) {
+  return `<div class="panel side-card"><h3>라인</h3>
+    ${LANES.map((l) => { const x = p.lanes[l];
+      return `<div class="lane-line">${laneIcon(l)}<span class="ll-nm">${LANE_KO[l]}${l === p.main_pos ? ' <span class="lane-pill main" style="padding:0 6px">주</span>' : l === p.sub_pos ? ' <span class="lane-pill" style="padding:0 6px">부</span>' : ""}</span>
+        <span class="ll-bar ${x.games ? "" : "none"}"><i style="width:${x.games ? (x.wins / x.games) * 100 : 0}%"></i></span>
+        <span class="ll-txt">${x.games ? `${x.wins}승 ${x.games - x.wins}패` : "-"}</span><b class="ll-r">${x.rating}</b></div>`; }).join("")}</div>`;
+}
+
+function recentSummary(rows) {
+  const r = rows.slice(-20);
+  if (!r.length) return `<div class="panel"><p class="muted" style="margin:0">아직 내전 기록이 없어.</p></div>`;
+  const w = r.filter((x) => x.win).length, n = r.length;
+  const sum = (k) => r.reduce((a, x) => a + x[k], 0);
+  const k = sum("kills") / n, d = sum("deaths") / n, a = sum("assists") / n;
+  const kp = r.reduce((s, x) => s + x.kp, 0) / n;
+  const champs = {};
+  for (const x of r) { const c = (champs[x.champion_id] ||= { id: x.champion_id, n: 0, w: 0, k: 0, d: 0, a: 0 }); c.n++; c.w += x.win; c.k += x.kills; c.d += x.deaths; c.a += x.assists; }
+  const top = Object.values(champs).sort((p, q) => q.n - p.n).slice(0, 3);
+  const lanes = LANES.map((l) => [l, r.filter((x) => x.lane === l).length]);
+  const maxL = Math.max(1, ...lanes.map(([, c]) => c));
+  return `<div class="panel summary">
+    <div class="sum-rec"><div class="muted" style="font-size:12px">최근 ${n}게임 ${w}승 ${n - w}패</div>
+      <div style="display:flex;align-items:center;gap:14px;margin-top:6px">${donut(w, n - w)}
+        <div><div class="sum-kda">${k.toFixed(1)} / <span class="down">${d.toFixed(1)}</span> / ${a.toFixed(1)}</div>
+        <div class="sum-ratio ${kdaCls({ kills: k, assists: a, deaths: d })}">${d ? ((k + a) / d).toFixed(2) + ":1" : "Perfect"}</div>
+        <div class="muted" style="font-size:12px">킬관여 ${Math.round(kp * 100)}%</div></div></div></div>
+    <div class="sum-champs"><div class="muted" style="font-size:12px;margin-bottom:6px">많이 한 챔피언</div>
+      ${top.map((c) => `<div class="sc-line">${champImg(c.id, "sm")}<span class="${wrCls(c.w, c.n)}"><b>${pct(c.w, c.n)}</b></span><span class="muted">(${c.w}승 ${c.n - c.w}패)</span><span class="${kdaCls({ kills: c.k, assists: c.a, deaths: c.d })}">${c.d ? ((c.k + c.a) / c.d).toFixed(2) : "Perfect"}</span></div>`).join("")}</div>
+    <div class="sum-pos"><div class="muted" style="font-size:12px;margin-bottom:6px">포지션</div>
+      <div class="pos-bars">${lanes.map(([l, c]) => `<div class="pb" title="${LANE_KO[l]} ${c}게임"><div class="pb-track"><i style="height:${(c / maxL) * 100}%"></i></div>${laneIcon(l)}</div>`).join("")}</div></div>
+  </div>`;
+}
+
+function myMatchRow(g, puuid) {
+  const me = g.parts.find((p) => p.puuid === puuid);
+  const team = (t) => g.parts.filter((p) => p.team === t);
+  const mins = Math.max(g.duration / 60, 1);
+  const res = g.excluded ? "제외" : me.win ? "승리" : "패배";
+  return `<a class="mm ${me.win ? "w" : "l"} ${g.excluded ? "excluded" : ""}" href="#/games/${g.game_id}">
+    <span class="stripe"></span>
+    <div class="mm-meta"><b>${res}</b><span>${(g.created_at || "").slice(5, 10).replace("-", ".")}</span><span>${Math.floor(g.duration / 60)}분 ${g.duration % 60}초</span>${rankBadge(me)}</div>
+    <div class="loadout">
+      <div class="ch">${champImg(me.champion_id, "xl")}${me.champ_level ? `<span class="lv">${me.champ_level}</span>` : ""}</div>
+      <div class="col2">${spellImg(me.spell1)}${spellImg(me.spell2)}</div>
+      <div class="col2">${runeImg(me.keystone, "rn")}${runeImg(me.sub_style, "rn sub")}</div></div>
+    <div class="mm-kda"><div class="kda"><b>${me.kills}</b> / <b class="d">${me.deaths}</b> / <b>${me.assists}</b></div>
+      <div class="sub2"><span class="${kdaCls(me)}">${kdaRatio(me)}${me.deaths ? ":1" : ""}</span> 평점</div>
+      <div class="sub2">퍼포 <b style="color:var(--text)">${me.perf ?? "-"}</b></div></div>
+    <div class="mm-stats"><span>킬관여 ${Math.round(me.kp * 100)}%</span><span>CS ${me.cs} (${(me.cs / mins).toFixed(1)})</span><span>시야 ${me.vision}</span><span>피해 ${me.dmg.toLocaleString()}</span></div>
+    <div class="items">${me.itemList ? me.itemList.map(itemImg).join("") : ""}</div>
+    <div class="m-teams">${[100, 200].map((t) => `<div class="mini-team">${team(t).map((p) => `<span class="${p.puuid === puuid ? "hl" : ""}">${champImg(p.champion_id, "xs")}<span class="nm">${esc(p.name)}</span></span>`).join("")}</div>`).join("")}</div>
+  </a>`;
+}
+
 async function renderPlayer(puuid) {
-  view.innerHTML = `<p class="muted">불러오는 중...</p>`;
   if (!BY_ID[puuid]) await refresh();
   if (!BY_ID[puuid]) throw new Error("없는 선수야");
-  const p = { ...BY_ID[puuid], recent: ROWS.filter((r) => r.puuid === puuid).slice(-20).reverse() };
+  await loadMatchAssets();
+  const p = BY_ID[puuid];
+  const myRows = ROWS.filter((r) => r.puuid === puuid);
+  const matches = buildMatches().filter((g) => g.parts.some((x) => x.puuid === puuid));
   const admin = !!store.get("adminToken");
-  const perf = avgPerf(p);
   const opt = (sel) => `<option value="">자동</option>` + LANES.map((l) => `<option value="${l}" ${sel === l ? "selected" : ""}>${LANE_KO[l]}</option>`).join("");
   view.innerHTML = `
     <a class="back" href="#/players">← 선수 목록</a>
-    <div class="profile">${avatar(p, 88)}
+    <div class="profile">${avatar(p, 96, true)}
       <div style="flex:1;min-width:220px">
-        <div style="display:flex;align-items:center;gap:10px"><span class="grade lg ${p.grade}">${p.grade}</span><span class="profile-name">${pname(p)}</span><span class="tagline" style="font-size:16px">${esc(p.game_name)}#${esc(p.tag_line)}</span></div>
-        <div class="profile-meta">${soloText(p.solo)}${p.solo?.wins != null ? ` · 솔랭 ${p.solo.wins}승${p.solo.losses != null ? ` ${p.solo.losses}패` : ""}` : ""}${p.solo?.highest_tier ? ` · 시즌 최고 ${TIER_KO[p.solo.highest_tier] || p.solo.highest_tier}` : ""}
-          · 코스트 ${p.cost} ${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}주 ${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}부 ${LANE_KO[p.sub_pos]}</span>` : ""}</div>
+        <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="profile-name">${pname(p)}</span><span class="tagline" style="font-size:16px">${esc(p.game_name)}#${esc(p.tag_line)}</span></div>
+        <div class="profile-meta">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}주 ${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}부 ${LANE_KO[p.sub_pos]}</span>` : ""}</div>
       </div>
     </div>
     ${admin ? `<div class="panel toolbar" style="margin-top:16px">
       <b>관리</b><input id="ed-nick" placeholder="별명" value="${esc(p.nickname || "")}">
       주 <select id="ed-main">${opt(p.main_pos_set ? p.main_pos : "")}</select> 부 <select id="ed-sub">${opt(p.sub_pos)}</select>
       <button id="ed-save" class="primary">저장</button><button id="ed-hide">${p.hidden ? "숨김 해제" : "목록에서 숨기기"}</button></div>` : ""}
-    <div class="tiles">
-      <div class="tile"><div class="big">${p.best_rating}</div><div class="lbl">${laneIcon(p.best_lane)} 최고 라인 점수 (${LANE_KO[p.best_lane]})</div></div>
-      <div class="tile"><div class="big">${pct(p.wins, p.games)}</div><div class="lbl">내전 승률 · ${p.wins}승 ${p.games - p.wins}패</div></div>
-      <div class="tile"><div class="big">${perf ?? "-"}</div><div class="lbl">평균 퍼포먼스 (50 = 그룹 평균)</div></div>
-      <div class="tile"><div class="big">${signed(p.delta)}</div><div class="lbl">솔랭 기준 대비 내전 보정</div></div>
-    </div>
-    <div class="grid2 w57">
-      <div class="panel"><div class="panel-head"><h3>능력치 (그룹 내 순위)</h3></div><div id="radar"></div></div>
-      <div class="panel"><div class="panel-head"><h3>라인별 내전 점수 추이</h3></div><div id="trend"></div></div>
-    </div>
-    <div class="grid2" style="margin-top:16px">
-      <div class="panel"><div class="panel-head"><h3>라인 분포</h3><span class="muted" style="font-size:12px">판수 · 승률 · 점수</span></div><div id="lanes"></div></div>
-      <div class="panel"><div class="panel-head"><h3>최근 퍼포먼스</h3></div><div id="perf"></div></div>
-    </div>
-    <div class="grid2 w48" style="margin-top:16px">
-      <div class="panel scroll"><div class="panel-head"><h3>챔피언</h3><span class="muted" style="font-size:12px">${p.champ_pool}개 · 주력 3개 ${p.top3_share != null ? Math.round(p.top3_share * 100) + "%" : "-"}</span></div>
-        <table class="tbl"><tr><th>챔피언</th><th class="num">판</th><th>승률</th></tr>
-        ${p.champs.map((c) => `<tr><td>${champImg(c.champion_id, "sm")} ${esc(champName(c.champion_id))}</td><td class="num">${c.games}</td><td><span class="mini-bar"><i style="width:${(c.wins / c.games) * 100}%"></i></span>${pct(c.wins, c.games)}</td></tr>`).join("")}</table></div>
-      <div class="panel scroll"><div class="panel-head"><h3>최근 내전</h3></div>
-        <table class="tbl"><tr><th></th><th>날짜</th><th>챔피언</th><th>KDA</th><th class="num">킬관여</th><th class="num">딜 비중</th><th class="num">15분 골드</th><th class="num">15분 CS</th><th class="num">시야</th><th class="num">퍼포</th></tr>
-        ${p.recent.map((r) => `<tr><td><span class="result ${r.win ? "w" : "l"}"></span></td><td>${date(r.created_at)}</td>
-          <td>${laneIcon(r.lane)} ${champImg(r.champion_id, "sm")} ${esc(champName(r.champion_id))}</td><td>${r.kills}/${r.deaths}/${r.assists}</td>
-          <td class="num">${Math.round(r.kp * 100)}%</td><td class="num">${Math.round(r.dmg_share * 100)}%</td><td class="num">${signed(r.gd15)}</td><td class="num">${signed(r.csd15)}</td><td class="num">${r.vision}</td><td class="num"><b>${r.perf}</b></td></tr>`).join("")}</table></div>
+    <div class="pg">
+      <aside class="pg-side">${soloCard(p.solo)}${naejeonCard(p)}${champCard(myRows)}${laneCard(p)}</aside>
+      <section class="pg-main">
+        ${recentSummary(myRows)}
+        <div class="grid2 w57">
+          <div class="panel"><div class="panel-head"><h3>능력치</h3></div><div id="radar"></div></div>
+          <div class="panel"><div class="panel-head"><h3>내전 점수 추이</h3></div><div id="trend"></div></div>
+        </div>
+        <div class="mm-list">${matches.map((g) => myMatchRow(g, puuid)).join("") || ""}</div>
+      </section>
     </div>`;
   radarChart($("#radar"), p);
   trendChart($("#trend"), p);
-  laneBars($("#lanes"), p);
-  perfBars($("#perf"), p);
   if (admin) {
     $("#ed-save").onclick = async () => {
       await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid, nickname: $("#ed-nick").value, main_pos: $("#ed-main").value, sub_pos: $("#ed-sub").value }) });
@@ -437,7 +525,7 @@ function matchupHtml(o, opts) {
 function renderTeams(preset) {
   if (preset) { picked.clear(); preset.split(",").filter((id) => BY_ID[id]).slice(0, 10).forEach((id) => picked.set(id, "")); }
   view.innerHTML = `
-    <h2>팀 짜기</h2><p class="hint">10명을 고르면 승률이 50%에 가깝고 주·부포지션을 덜 깨는 조합 3개를 보여줘. 라인 고정은 선택한 사람 옆에서.</p>
+    <h2 style="margin-bottom:12px">팀 짜기</h2>
     <div class="toolbar"><b id="pickCount"></b><button id="buildBtn" class="primary">팀 짜기</button><button id="clearPick">선택 해제</button><button id="shareLink">링크 복사</button><span id="shareMsg" class="muted"></span></div>
     <div class="picks" id="picks"></div>
     <div id="teamResults"></div>`;
@@ -549,7 +637,7 @@ function teamBlock(g, team, admin) {
 }
 
 async function renderGames(openId) {
-  view.innerHTML = `<h2>내전 기록</h2><p class="hint">등수는 퍼포먼스(같은 라인 그룹 평균 = 50) 순서야. MVP는 이긴 팀 1등, ACE는 진 팀 1등. 눌러서 상세 기록과 골드 흐름을 봐.</p><div id="gameList"><p class="muted">불러오는 중...</p></div>`;
+  view.innerHTML = `<h2 style="margin-bottom:12px">내전 기록</h2><div id="gameList"><p class="muted">불러오는 중...</p></div>`;
   await Promise.all([refresh(), loadMatchAssets()]);
   const games = buildMatches();
   const admin = !!store.get("adminToken");
@@ -762,8 +850,7 @@ async function renderSchedule() {
   const dayEvs = byDay[selDay] || [];
   const pastDay = selDay < todayKey();
   view.innerHTML = `
-    <h2>내전 일정</h2>
-    <p class="hint">달력에서 날짜를 골라 내전을 열거나 신청해. 신청 순서대로 10명까지 참가 확정이고 그 뒤는 대기야. 확정자가 빠지면 대기 1번이 올라가고, 신청·취소는 시작 시각에 마감돼.</p>
+    <h2 style="margin-bottom:12px">내전 일정</h2>
     ${upcoming.length ? `<div class="up-strip" aria-label="다가오는 내전">${upcoming.slice(0, 8).map((e) => `<button class="up-chip ${keyOfIso(e.starts_at) === selDay ? "on" : ""}" data-goto="${keyOfIso(e.starts_at)}">
         <span>${dayTitle(keyOfIso(e.starts_at))} ${hm(e.starts_at)}</span><b>${e.confirmed.length >= e.capacity ? "마감" : `${e.confirmed.length}/${e.capacity}`}</b></button>`).join("")}</div>` : ""}
     <div class="sched-wrap">
