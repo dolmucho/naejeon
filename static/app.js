@@ -497,14 +497,26 @@ function linkAltDialog(p) {
   const skip = new Set([p.puuid, ...p.alts.map((a) => a.puuid)]);
   const box = openDialog(`<h3 class="dlg-title">${pname(p)}의 부캐 연결</h3>
     <p class="hint" style="margin:2px 0 12px">고른 계정의 전적이 ${pname(p)}에게 합쳐져.</p>
-    <input id="aq" placeholder="부캐 소환사명 검색" autocomplete="off" style="width:100%">
+    <input id="aq" placeholder="부캐 검색 또는 닉네임#태그" autocomplete="off" style="width:100%">
     <div id="ares" class="sres"></div><p id="aerr" class="err"></p>
     <div class="dlg-actions"><button id="aclose" class="ghost">닫기</button></div>`);
   const draw = () => {
-    const q = $("#aq", box).value.trim().toLowerCase();
-    const list = PLAYERS.filter((x) => !skip.has(x.puuid) && (!q || `${x.game_name}#${x.tag_line}`.toLowerCase().includes(q) || (x.nickname || "").toLowerCase().includes(q))).slice(0, 8);
+    const raw = $("#aq", box).value.trim(), q = raw.toLowerCase();
+    // any account that isn't already someone's alt — hidden ones too
+    const alts = Engine.mainMap(RAW);
+    const pool = RAW.players.filter((x) => !skip.has(x.puuid) && !alts[x.puuid]);
+    const list = pool.filter((x) => !q || `${x.game_name}#${x.tag_line}`.toLowerCase().includes(q) || (x.nickname || "").toLowerCase().includes(q)).slice(0, 8);
+    const exact = pool.some((x) => `${x.game_name}#${x.tag_line}`.toLowerCase() === q);
     $("#ares", box).innerHTML = list.map((x) => `<button class="res-row" data-alt="${esc(x.puuid)}">${rosterRow(x.puuid, "")}</button>`).join("")
-      || `<p class="muted" style="margin:10px 2px">검색 결과가 없어.</p>`;
+      + (q.includes("#") && !exact ? `<button class="res-row new" data-alt-riot="${esc(raw)}"><b>‘${esc(raw)}’</b> 부캐로 추가</button>` : "")
+      + (!list.length && !q.includes("#") ? `<p class="muted" style="margin:10px 2px">목록에 없으면 닉네임#태그로 적어줘.</p>` : "");
+    $$("[data-alt-riot]", box).forEach((b) => b.addEventListener("click", async () => {
+      $$(".res-row", box).forEach((x) => (x.disabled = true));
+      try {
+        await api(`/api/players/${encodeURIComponent(p.puuid)}/alts`, { method: "POST", body: JSON.stringify({ riot_id: b.dataset.altRiot }) });
+        closeDialog(); toast("부캐를 추가했어"); await refresh(); renderPlayer(p.puuid);
+      } catch (e) { $("#aerr", box).textContent = e.message; $$(".res-row", box).forEach((x) => (x.disabled = false)); }
+    }));
     $$("[data-alt]", box).forEach((b) => b.addEventListener("click", async () => {
       $$(".res-row", box).forEach((x) => (x.disabled = true));
       try {
@@ -804,7 +816,8 @@ function renderSettings() {
   view.innerHTML = `<h2>설정</h2>
     <div class="panel" style="margin-top:12px">
       <h3 style="margin-bottom:8px">관리자</h3>
-      ${on ? `<div class="toolbar" style="margin:0"><span class="admin-badge" style="margin:0">관리자 모드 켜짐</span><button id="logout" class="ghost">로그아웃</button></div>`
+      ${on ? `<div class="toolbar" style="margin:0"><span class="admin-badge" style="margin:0">관리자 모드 켜짐</span><button id="logout" class="ghost">로그아웃</button></div>
+        <h3 style="margin:18px 0 8px">숨긴 선수</h3><div id="hiddenList"><p class="muted" style="margin:0">불러오는 중...</p></div>`
         : `<div class="toolbar" style="margin:0"><input id="adminToken" type="password" placeholder="관리자 토큰" autocomplete="off"><button id="saveToken" class="primary">관리자 로그인</button><span id="tokMsg" class="muted"></span></div>`}
     </div>
     <div class="panel" style="margin-top:16px">
@@ -814,6 +827,19 @@ function renderSettings() {
     </div>`;
   if (on) {
     $("#logout").onclick = () => { store.set("adminToken", ""); adminBadge(); toast("로그아웃했어"); renderSettings(); };
+    const drawHidden = async () => {
+      if (!RAW) await refresh();
+      const alts = Engine.mainMap(RAW);
+      const hid = RAW.players.filter((x) => x.hidden && !alts[x.puuid]);
+      $("#hiddenList").innerHTML = hid.length ? hid.map((x) => `<div class="hid-row"><a href="#/p/${encodeURIComponent(x.puuid)}"><b>${esc(x.nickname || x.game_name)}</b> <span class="tagline">#${esc(x.tag_line)}</span></a>
+          ${x.pending_only ? `<span class="muted" style="font-size:12px">확인 대기 판에서만 나온 사람</span>` : ""}<button class="ghost sm" data-unhide="${esc(x.puuid)}">다시 보이기</button></div>`).join("")
+        : `<p class="muted" style="margin:0">숨긴 선수가 없어.</p>`;
+      $$("[data-unhide]").forEach((b) => b.addEventListener("click", async () => {
+        await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid: b.dataset.unhide, hidden: false }) });
+        toast("다시 보이게 했어"); await refresh(); drawHidden();
+      }));
+    };
+    drawHidden();
     return;
   }
   const login = async () => {
