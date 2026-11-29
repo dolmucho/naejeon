@@ -51,12 +51,17 @@ async function resolveApi() {
     if (r.ok) { const j = await r.json(); API_BASE = (j.api || "").replace(/\/$/, ""); if (j.uploader) UPLOADER = j.uploader; }
   } catch {}
 }
+const cancelKeys = () => { try { return JSON.parse(store.get("cancelKeys") || "{}"); } catch { return {}; } };
+const keyOf = (eid, pu) => cancelKeys()[`${eid}|${pu}`];
+function setKey(eid, pu, key) { const k = cancelKeys(); if (key) k[`${eid}|${pu}`] = key; else delete k[`${eid}|${pu}`]; store.set("cancelKeys", JSON.stringify(k)); }
+const isAdminUI = () => !!store.get("adminToken");
+
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json" };
   const tok = store.get("adminToken");
   if (tok) headers["X-Admin-Token"] = tok;
   let res;
-  try { res = await fetch(API_BASE + path, { ...opts, headers }); }
+  try { res = await fetch(API_BASE + path, { ...opts, headers: { ...headers, ...(opts.headers || {}) } }); }
   catch { throw new Error("서버가 꺼져 있어. 방장 PC가 켜져 있는지 확인해줘."); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || res.statusText);
@@ -354,7 +359,7 @@ function renderPlayers() {
   let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || p.game_name.toLowerCase().includes(q));
   if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_pos === laneFilter).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
   view.innerHTML = `
-    <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2><button id="addMember">선수 추가</button></div>
+    <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2>${isAdminUI() ? `<button id="addMember">선수 추가</button>` : ""}</div>
     <div class="toolbar">
       <input id="search" placeholder="이름 검색" value="${esc(search)}" style="flex:1;min-width:160px;max-width:280px">
       <div class="seg">${["", ...LANES].map((l) => `<button data-lane="${l}" class="${laneFilter === l ? "on" : ""}">${l ? laneIcon(l) + LANE_KO[l] : "전체"}</button>`).join("")}</div>
@@ -378,7 +383,7 @@ function renderPlayers() {
           <div class="champ-row">${p.champs.slice(0, 3).map((c) => champImg(c.champion_id, "sm")).join("")}</div>
         </div></a>`;
     }).join("") || `<p class="hint">아직 기록이 없어. 업로더를 돌려서 내전을 올려줘.</p>`}</div>`;
-  $("#addMember").onclick = addMemberDialog;
+  if ($("#addMember")) $("#addMember").onclick = addMemberDialog;
   const s = $("#search");
   s.addEventListener("input", () => { search = s.value; const pos = s.selectionStart; renderPlayers(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); });
   $$(".seg button").forEach((b) => b.addEventListener("click", () => { laneFilter = b.dataset.lane; renderPlayers(); }));
@@ -797,7 +802,7 @@ function renderSettings() {
   view.innerHTML = `<h2>설정</h2>
     <div class="panel" style="margin-top:12px">
       <h3 style="margin-bottom:8px">관리자</h3>
-      <p class="hint">관리자 토큰은 서버 폴더 config.json → admin_token. 입력하면 라인 수정, 게임 제외, 주·부포지션 지정이 가능해.</p>
+      <p class="hint">관리자 토큰을 넣으면 이 브라우저에서 관리자 기능이 열려. 비우고 저장하면 꺼져.</p>
       <div class="toolbar"><input id="adminToken" type="password" placeholder="admin_token" value="${esc(store.get("adminToken"))}"><button id="saveToken" class="primary">저장</button><span id="tokMsg" class="muted"></span></div>
     </div>
     <div class="panel" style="margin-top:16px">
@@ -805,7 +810,14 @@ function renderSettings() {
       <p class="hint" style="margin:0">시작 점수 = 솔랭 티어 환산(주 라인 0 / 부 라인 −100 / 그 외 −250) → 내전 결과로 라인별 Elo 갱신.
       퍼포먼스 = 같은 라인 그룹 기록과 비교한 점수(50이 평균). 등급 = 최고 라인 점수의 그룹 내 위치(S·A·B·C·D, 코스트 5~1).</p>
     </div>`;
-  $("#saveToken").onclick = () => { store.set("adminToken", $("#adminToken").value.trim()); $("#tokMsg").textContent = "저장했어"; };
+  $("#saveToken").onclick = async () => {
+    const tok = $("#adminToken").value.trim(), m = $("#tokMsg");
+    if (!tok) { store.set("adminToken", ""); adminBadge(); m.className = "muted"; m.textContent = "관리자 모드를 껐어"; return; }
+    store.set("adminToken", tok);
+    try { await api("/api/admin/check"); m.className = "up"; m.textContent = "관리자 확인됐어"; }
+    catch { store.set("adminToken", ""); m.className = "err"; m.textContent = "토큰이 맞지 않아"; }
+    adminBadge();
+  };
 }
 
 // ================= toast & dialog =================
@@ -866,16 +878,18 @@ function eventCard(e, me, admin) {
   const canceled = !!e.canceled_at;
   const closed = isPast(e.starts_at) || canceled;
   const left = e.capacity - e.confirmed.length;
-  const mineC = e.confirmed.some((x) => x.puuid === me), mineW = e.waitlist.some((x) => x.puuid === me);
+  const mine = [...e.confirmed, ...e.waitlist].map((x) => x.puuid).find((pu) => keyOf(e.id, pu));
+  if (mine) me = mine;
+  const mineC = !!mine && e.confirmed.some((x) => x.puuid === mine), mineW = !!mine && e.waitlist.some((x) => x.puuid === mine);
   const btn = closed ? ""
     : mineC ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">신청 취소</button>`
     : mineW ? `<button class="ev-btn ghost" data-cancel="${esc(me)}" data-event="${e.id}">대기 취소</button>`
     : left > 0 ? `<button class="ev-btn primary" data-signup="${e.id}">참가 신청하기</button>`
     : `<button class="ev-btn" data-signup="${e.id}">대기 신청하기</button>`;
-  const cancel = closed ? null : e.id;
+  const cancelFor = (pu) => (closed || !(admin || keyOf(e.id, pu)) ? null : e.id);
   const counts = LANES.map((l) => [l, e.confirmed.filter((x) => playerOf(x.puuid).main_pos === l).length]);
   const confirmedRows = Array.from({ length: e.capacity }, (_, i) => e.confirmed[i]
-    ? rosterRow(e.confirmed[i].puuid, i + 1, { cancel, flash: flashIds.has(e.confirmed[i].puuid) })
+    ? rosterRow(e.confirmed[i].puuid, i + 1, { cancel: cancelFor(e.confirmed[i].puuid), flash: flashIds.has(e.confirmed[i].puuid) })
     : `<div class="roster-row empty"><span class="num">${i + 1}</span><span class="muted">빈 자리</span></div>`).join("");
   const seats = canceled ? `<div class="big">취소</div>${e.confirmed.length ? `<div class="lbl">${e.confirmed.length}명 신청했었어</div>` : ""}`
     : closed ? `<div class="big">종료</div><div class="lbl">${e.confirmed.length}명 참가</div>`
@@ -899,7 +913,7 @@ function eventCard(e, me, admin) {
     <div class="roster">${confirmedRows}</div>
     ${e.confirmed.length === e.capacity && (!closed || e.teams) ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}
     ${closed && !e.waitlist.length ? "" : `<div class="ev-sec"><h4>대기 명단 ${e.waitlist.length}</h4></div>
-    <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>`}
+    <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel: cancelFor(x.puuid) })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>`}
     ${actions ? `<div class="ev-actions">${actions}</div>` : ""}
   </section>`;
 }
@@ -1037,7 +1051,7 @@ function signupDialog(ev) {
     const list = PLAYERS.filter((p) => !taken.has(p.puuid) && (!q || (p.nickname || "").toLowerCase().includes(q) || `${p.game_name}#${p.tag_line}`.toLowerCase().includes(q))).slice(0, 8);
     const exact = q.includes("#") && PLAYERS.some((p) => `${p.game_name}#${p.tag_line}`.toLowerCase() === q);
     $("#sres", box).innerHTML = list.map((p) => `<button class="res-row" data-pick="${esc(p.puuid)}">${rosterRow(p.puuid, "")}</button>`).join("")
-      + (q.includes("#") && !exact ? `<button class="res-row new" data-new="${esc(raw)}"><b>‘${esc(raw)}’</b> 새 멤버로 신청하기</button>` : "")
+      + (q.includes("#") && !exact ? `<button class="res-row new" data-new="${esc(raw)}"><b>‘${esc(raw)}’</b> ${isAdminUI() ? "새 멤버로 신청하기" : "로 신청하기"}</button>` : "")
       + (!list.length && !q.includes("#") ? `<p class="muted" style="margin:10px 2px">검색 결과가 없어.</p>` : "");
     $$("[data-pick], [data-new]", box).forEach((b) => b.addEventListener("click", () => submit(b)));
   };
@@ -1047,6 +1061,7 @@ function signupDialog(ev) {
     try {
       const res = await api(`/api/events/${ev.id}/signup`, { method: "POST", body: JSON.stringify(b.dataset.pick ? { puuid: b.dataset.pick } : { riot_id: b.dataset.new }) });
       store.set("naejeonMe", res.puuid);
+      setKey(ev.id, res.puuid, res.cancel_key);
       closeDialog();
       toast(res.status === "confirmed" ? "참가 신청했어" : `대기 ${res.number}번으로 신청했어`);
       flashIds = new Set([res.puuid]);
@@ -1074,8 +1089,9 @@ function cancelDialog(ev, pu) {
   $("#cgo", box).onclick = async () => {
     const b = $("#cgo", box); b.disabled = true; b.textContent = "취소 중…";
     try {
-      const res = await api(`/api/events/${ev.id}/signup/${encodeURIComponent(pu)}`, { method: "DELETE" });
+      const res = await api(`/api/events/${ev.id}/signup/${encodeURIComponent(pu)}`, { method: "DELETE", headers: { "X-Cancel-Key": keyOf(ev.id, pu) || "" } });
       if (store.get("naejeonMe") === pu) store.set("naejeonMe", "");
+      setKey(ev.id, pu, null);
       closeDialog();
       toast(res.promoted ? `취소했어. ${pname(playerOf(res.promoted))}이(가) 참가로 올라갔어` : "신청을 취소했어");
       flashIds = new Set(res.promoted ? [res.promoted] : []);
@@ -1169,7 +1185,14 @@ async function refresh() {
   PLAYERS = Object.values(out).filter((p) => !p.hidden).sort((a, b) => b.best_rating - a.best_rating);
 }
 
+function adminBadge() {
+  let b = $("#adminBadge");
+  if (!b) { b = document.createElement("span"); b.id = "adminBadge"; b.className = "admin-badge"; b.textContent = "관리자"; $(".brand").after(b); }
+  b.hidden = !isAdminUI();
+}
+
 (async () => {
+  adminBadge();
   await Promise.all([loadChamps(), resolveApi()]);
   try { await refresh(); } catch (e) { view.innerHTML = `<p class="down">${esc(e.message)}</p>`; return; }
   route();
