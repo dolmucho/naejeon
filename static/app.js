@@ -36,10 +36,19 @@ let search = "";
 
 // ================= api =================
 let API_BASE = "";
+let UPLOADER = { version: "", url: "https://github.com/dolmucho/naejeon/releases/latest/download/naejeon-uploader.exe" };
+function uploaderDialog() {
+  const box = openDialog(`<h3 class="dlg-title">내전 업로더${UPLOADER.version ? ` <span class="muted" style="font-weight:600">${esc(UPLOADER.version)}</span>` : ""}</h3>
+    <ol class="steps"><li>받아서 아무 폴더에 두고 실행해.</li><li>처음 한 번 업로드 토큰을 물어봐. 토큰은 관리자한테 받아.</li><li>내전 할 때 켜두면 기록이 자동으로 올라가.</li></ol>
+    <div class="dlg-actions"><button id="uclose" class="ghost">닫기</button><a class="btn primary" href="${esc(UPLOADER.url)}" id="udl">다운로드</a></div>`);
+  $("#uclose", box).onclick = closeDialog;
+  $("#udl", box).onclick = () => setTimeout(closeDialog, 300);
+}
+document.addEventListener("click", (e) => { if (e.target.closest("#uploaderBtn")) uploaderDialog(); });
 async function resolveApi() {
   try {
     const r = await fetch(`api.json?t=${Date.now()}`, { cache: "no-store" });
-    if (r.ok) API_BASE = ((await r.json()).api || "").replace(/\/$/, "");
+    if (r.ok) { const j = await r.json(); API_BASE = (j.api || "").replace(/\/$/, ""); if (j.uploader) UPLOADER = j.uploader; }
   } catch {}
 }
 async function api(path, opts = {}) {
@@ -318,12 +327,34 @@ async function goldChart(el, gameId) {
 // ================= views =================
 const view = $("#view");
 
+const memberTier = (p) => !p.puuid.startsWith("manual:") ? soloText(p.solo)
+  : p.lookup_failed ? `<span class="down">Riot ID를 못 찾았어</span>` : `<span class="muted">티어 확인 중</span>`;
+
+function addMemberDialog() {
+  const box = openDialog(`<h3 class="dlg-title">선수 추가</h3>
+    <label class="fld" style="margin-top:12px">Riot ID<input id="mr" placeholder="닉네임#태그" autocomplete="off"></label>
+    <p class="hint" style="font-size:12px;margin:0">업로더를 켜둔 사람이 있으면 아이콘과 솔랭 티어가 자동으로 채워져.</p>
+    <p id="merr" class="err"></p>
+    <div class="dlg-actions"><button id="mclose" class="ghost">닫기</button><button id="mgo" class="primary">추가하기</button></div>`);
+  $("#mclose", box).onclick = closeDialog;
+  const go = async () => {
+    const b = $("#mgo", box); b.disabled = true; b.textContent = "추가 중…";
+    try {
+      const r = await api("/api/players", { method: "POST", body: JSON.stringify({ riot_id: $("#mr", box).value }) });
+      closeDialog(); toast(r.added ? "선수를 추가했어" : "이미 있는 선수야");
+      await refresh(); location.hash = `#/p/${encodeURIComponent(r.puuid)}`;
+    } catch (e) { $("#merr", box).textContent = e.message; b.disabled = false; b.textContent = "추가하기"; }
+  };
+  $("#mgo", box).onclick = go;
+  $("#mr", box).addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+}
+
 function renderPlayers() {
   const q = search.trim().toLowerCase();
   let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || p.game_name.toLowerCase().includes(q));
   if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_pos === laneFilter).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
   view.innerHTML = `
-    <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2></div>
+    <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2><button id="addMember">선수 추가</button></div>
     <div class="toolbar">
       <input id="search" placeholder="이름 검색" value="${esc(search)}" style="flex:1;min-width:160px;max-width:280px">
       <div class="seg">${["", ...LANES].map((l) => `<button data-lane="${l}" class="${laneFilter === l ? "on" : ""}">${l ? laneIcon(l) + LANE_KO[l] : "전체"}</button>`).join("")}</div>
@@ -334,7 +365,7 @@ function renderPlayers() {
         <div class="card-top">${avatar(p, 52, true)}
           <div style="min-width:0;flex:1">
             <div class="card-name">${pname(p)} <span class="tagline">#${esc(p.tag_line)}</span></div>
-            <div class="card-sub">${soloText(p.solo)}</div>
+            <div class="card-sub">${memberTier(p)}</div>
             <div style="display:flex;gap:4px;margin-top:6px">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}${LANE_KO[p.sub_pos]}</span>` : ""}</div>
           </div></div>
         <div class="card-mid">
@@ -347,6 +378,7 @@ function renderPlayers() {
           <div class="champ-row">${p.champs.slice(0, 3).map((c) => champImg(c.champion_id, "sm")).join("")}</div>
         </div></a>`;
     }).join("") || `<p class="hint">아직 기록이 없어. 업로더를 돌려서 내전을 올려줘.</p>`}</div>`;
+  $("#addMember").onclick = addMemberDialog;
   const s = $("#search");
   s.addEventListener("input", () => { search = s.value; const pos = s.selectionStart; renderPlayers(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); });
   $$(".seg button").forEach((b) => b.addEventListener("click", () => { laneFilter = b.dataset.lane; renderPlayers(); }));
@@ -769,24 +801,11 @@ function renderSettings() {
       <div class="toolbar"><input id="adminToken" type="password" placeholder="admin_token" value="${esc(store.get("adminToken"))}"><button id="saveToken" class="primary">저장</button><span id="tokMsg" class="muted"></span></div>
     </div>
     <div class="panel" style="margin-top:16px">
-      <h3 style="margin-bottom:8px">선수 등록 (관리자)</h3>
-      <p class="hint">아직 내전 기록이 없는 새 멤버를 Riot ID로 미리 등록해. 첫 내전이 올라오면 기록과 자동으로 합쳐져.</p>
-      <div class="toolbar"><input id="newRiot" placeholder="닉네임#태그"><button id="addPlayer">선수 등록하기</button><span id="addMsg" class="muted"></span></div>
-    </div>
-    <div class="panel" style="margin-top:16px">
       <h3 style="margin-bottom:8px">점수 계산 방식</h3>
       <p class="hint" style="margin:0">시작 점수 = 솔랭 티어 환산(주 라인 0 / 부 라인 −100 / 그 외 −250) → 내전 결과로 라인별 Elo 갱신.
       퍼포먼스 = 같은 라인 그룹 기록과 비교한 점수(50이 평균). 등급 = 최고 라인 점수의 그룹 내 위치(S·A·B·C·D, 코스트 5~1).</p>
     </div>`;
   $("#saveToken").onclick = () => { store.set("adminToken", $("#adminToken").value.trim()); $("#tokMsg").textContent = "저장했어"; };
-  $("#addPlayer").onclick = async () => {
-    const m = $("#addMsg");
-    try {
-      const r = await api("/api/admin/players", { method: "POST", body: JSON.stringify({ riot_id: $("#newRiot").value }) });
-      await refresh();
-      m.className = "muted"; m.textContent = r.added ? "등록했어" : "이미 있는 선수야";
-    } catch (e) { m.className = "err"; m.textContent = e.message; }
-  };
 }
 
 // ================= toast & dialog =================
@@ -819,7 +838,7 @@ const isManual = (pu) => pu.startsWith("manual:");
 const playerOf = (pu) => BY_ID[pu] || { puuid: pu, game_name: "알 수 없는 선수", tag_line: "", grade: "D", lanes: {} };
 function rosterRow(pu, num, { cancel = null, flash = false } = {}) {
   const p = playerOf(pu);
-  const tier = isManual(pu) ? `<span class="muted">새 멤버 · 기록 없음</span>` : soloText(p.solo);
+  const tier = isManual(pu) ? memberTier(p) : soloText(p.solo);
   return `<div class="roster-row ${flash ? "flash" : ""}" data-puuid="${esc(pu)}">
     <span class="num">${num}</span>
     <span class="grade ${p.grade}" style="width:28px;height:28px">${p.grade}</span>

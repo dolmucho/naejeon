@@ -435,3 +435,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-
 .ev-card.canceled .roster { opacity: .55; }
 .cal-ev.canceled { background: transparent; border: 1px dashed var(--axis); color: var(--text-3); text-decoration: line-through; }
 .cal-ev.canceled b { color: var(--text-3); }
+
+.hdr-btn { margin-left: auto; white-space: nowrap; }
+.steps { margin: 12px 0 0; padding-left: 20px; color: var(--text-2); display: grid; gap: 6px; }
+a.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; display: inline-flex; align-items: center; }
+@media (max-width: 560px) { .hdr-btn { display: none; } }

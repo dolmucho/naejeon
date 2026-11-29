@@ -164,7 +164,7 @@ const Engine = (() => {
         lanes, games: total, wins: Object.values(wins[pu] || {}).reduce((a, b) => a + b, 0),
         best_lane: best, best_rating: lanes[best].rating, delta: lanes[best].rating - lanes[best].initial,
         champ_pool: cl.length, top3_share: total ? Math.round((top3 / total) * 100) / 100 : null, champs: cl.slice(0, 15),
-        profile_icon: p.profile_icon, history: history[pu] || [], radar: radarRaw(rows.filter((r) => r.puuid === pu)),
+        profile_icon: p.profile_icon, lookup_failed: p.lookup_failed, history: history[pu] || [], radar: radarRaw(rows.filter((r) => r.puuid === pu)),
         alts: (altsOf[pu] || []).map((a) => ({ puuid: a.puuid, game_name: a.game_name, tag_line: a.tag_line })),
         solo_from: soloFrom[pu] && soloFrom[pu] !== pu ? everyone[soloFrom[pu]] && `${everyone[soloFrom[pu]].game_name}#${everyone[soloFrom[pu]].tag_line}` : null,
       };
