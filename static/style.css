@@ -417,3 +417,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-
   .mm { grid-template-columns: 6px 62px auto 1fr; gap: 10px; }
   .mm-stats, .mm .items { display: none; }
 }
+
+.pos-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.pos-pick button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; font-size: 13px; }
+.pos-pick button.on { border-color: var(--blue); background: rgba(51,140,237,.15); }
+.profile-meta #editPos { margin-left: 2px; }

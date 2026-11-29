@@ -455,6 +455,32 @@ function myMatchRow(g, puuid) {
   </a>`;
 }
 
+function positionsDialog(p) {
+  const pick = { main: p.raw_main || "", sub: p.raw_sub || "" };
+  const row = (kind) => `<div class="pos-pick" data-kind="${kind}">
+    <button data-v="" class="${pick[kind] ? "" : "on"}">자동</button>
+    ${LANES.map((l) => `<button data-v="${l}" class="${pick[kind] === l ? "on" : ""}" aria-label="${LANE_KO[l]}">${laneIcon(l)}<span>${LANE_KO[l]}</span></button>`).join("")}</div>`;
+  const box = openDialog(`<h3 class="dlg-title">${pname(p)} 포지션</h3>
+    <div class="fld" style="margin-top:12px">주 포지션${row("main")}</div>
+    <div class="fld">부 포지션${row("sub")}</div>
+    <p class="hint" style="font-size:12px;margin:0">자동은 내전 기록에서 많이 간 라인으로 정해져.</p>
+    <p id="perr" class="err"></p>
+    <div class="dlg-actions"><button id="pclose" class="ghost">닫기</button><button id="pgo" class="primary">저장</button></div>`);
+  $$(".pos-pick", box).forEach((g) => $$("button", g).forEach((b) => b.addEventListener("click", () => {
+    pick[g.dataset.kind] = b.dataset.v;
+    $$("button", g).forEach((x) => x.classList.toggle("on", x === b));
+  })));
+  $("#pclose", box).onclick = closeDialog;
+  $("#pgo", box).onclick = async () => {
+    if (pick.main && pick.main === pick.sub) { $("#perr", box).textContent = "주 포지션과 부 포지션이 같아"; return; }
+    const b = $("#pgo", box); b.disabled = true; b.textContent = "저장 중…";
+    try {
+      await api(`/api/players/${encodeURIComponent(p.puuid)}/positions`, { method: "POST", body: JSON.stringify({ main_pos: pick.main, sub_pos: pick.sub }) });
+      closeDialog(); toast("포지션을 바꿨어"); await refresh(); renderPlayer(p.puuid);
+    } catch (e) { $("#perr", box).textContent = e.message; b.disabled = false; b.textContent = "저장"; }
+  };
+}
+
 async function renderPlayer(puuid) {
   if (!BY_ID[puuid]) await refresh();
   if (!BY_ID[puuid]) throw new Error("없는 선수야");
@@ -463,18 +489,16 @@ async function renderPlayer(puuid) {
   const myRows = ROWS.filter((r) => r.puuid === puuid);
   const matches = buildMatches().filter((g) => g.parts.some((x) => x.puuid === puuid));
   const admin = !!store.get("adminToken");
-  const opt = (sel) => `<option value="">자동</option>` + LANES.map((l) => `<option value="${l}" ${sel === l ? "selected" : ""}>${LANE_KO[l]}</option>`).join("");
   view.innerHTML = `
     <a class="back" href="#/players">← 선수 목록</a>
     <div class="profile">${avatar(p, 96, true)}
       <div style="flex:1;min-width:220px">
         <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="profile-name">${pname(p)}</span><span class="tagline" style="font-size:16px">${esc(p.game_name)}#${esc(p.tag_line)}</span></div>
-        <div class="profile-meta">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}주 ${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}부 ${LANE_KO[p.sub_pos]}</span>` : ""}</div>
+        <div class="profile-meta">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}주 ${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}부 ${LANE_KO[p.sub_pos]}</span>` : ""}<button class="ghost sm" id="editPos">포지션 수정</button></div>
       </div>
     </div>
     ${admin ? `<div class="panel toolbar" style="margin-top:16px">
       <b>관리</b><input id="ed-nick" placeholder="별명" value="${esc(p.nickname || "")}">
-      주 <select id="ed-main">${opt(p.main_pos_set ? p.main_pos : "")}</select> 부 <select id="ed-sub">${opt(p.sub_pos)}</select>
       <button id="ed-save" class="primary">저장</button><button id="ed-hide">${p.hidden ? "숨김 해제" : "목록에서 숨기기"}</button></div>` : ""}
     <div class="pg">
       <aside class="pg-side">${soloCard(p.solo)}${naejeonCard(p)}${champCard(myRows)}${laneCard(p)}</aside>
@@ -489,9 +513,10 @@ async function renderPlayer(puuid) {
     </div>`;
   radarChart($("#radar"), p);
   trendChart($("#trend"), p);
+  $("#editPos").onclick = () => positionsDialog(p);
   if (admin) {
     $("#ed-save").onclick = async () => {
-      await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid, nickname: $("#ed-nick").value, main_pos: $("#ed-main").value, sub_pos: $("#ed-sub").value }) });
+      await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid, nickname: $("#ed-nick").value }) });
       await refresh(); renderPlayer(puuid);
     };
     $("#ed-hide").onclick = async () => {

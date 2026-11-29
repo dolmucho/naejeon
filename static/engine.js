@@ -143,7 +143,7 @@ const Engine = (() => {
       const top3 = cl.slice(0, 3).reduce((s, c) => s + c.games, 0);
       out[pu] = {
         puuid: pu, game_name: p.game_name, tag_line: p.tag_line, nickname: p.nickname, hidden: p.hidden,
-        main_pos: main, sub_pos: sub, main_pos_set: !!p.main_pos,
+        main_pos: main, sub_pos: sub, main_pos_set: !!p.main_pos, raw_main: p.main_pos || null, raw_sub: p.sub_pos || null,
         solo: solos[pu] || null, solo_points: soloPoints(solos[pu]),
         lanes, games: total, wins: Object.values(wins[pu] || {}).reduce((a, b) => a + b, 0),
         best_lane: best, best_rating: lanes[best].rating, delta: lanes[best].rating - lanes[best].initial,
