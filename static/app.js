@@ -840,7 +840,8 @@ let cal = null;      // { y, m } month on screen
 let selDay = null;   // 'YYYY-MM-DD'
 
 function eventCard(e, me, admin) {
-  const closed = isPast(e.starts_at);
+  const canceled = !!e.canceled_at;
+  const closed = isPast(e.starts_at) || canceled;
   const left = e.capacity - e.confirmed.length;
   const mineC = e.confirmed.some((x) => x.puuid === me), mineW = e.waitlist.some((x) => x.puuid === me);
   const btn = closed ? ""
@@ -853,14 +854,21 @@ function eventCard(e, me, admin) {
   const confirmedRows = Array.from({ length: e.capacity }, (_, i) => e.confirmed[i]
     ? rosterRow(e.confirmed[i].puuid, i + 1, { cancel, flash: flashIds.has(e.confirmed[i].puuid) })
     : `<div class="roster-row empty"><span class="num">${i + 1}</span><span class="muted">빈 자리</span></div>`).join("");
-  const seats = closed ? `<div class="big">종료</div><div class="lbl">${e.confirmed.length}명 참가</div>`
+  const seats = canceled ? `<div class="big">취소</div>${e.confirmed.length ? `<div class="lbl">${e.confirmed.length}명 신청했었어</div>` : ""}`
+    : closed ? `<div class="big">종료</div><div class="lbl">${e.confirmed.length}명 참가</div>`
     : left > 0 ? `<div class="lbl">남은 자리</div><div class="big">${left}<span class="of"> / ${e.capacity}</span></div>`
     : `<div class="big">마감</div><div class="lbl">대기 ${e.waitlist.length}명</div>`;
-  return `<section class="panel ev-card ${closed ? "closed" : ""}" aria-label="${esc(e.title)} ${whenText(e.starts_at)}">
+  const actions = [
+    !closed ? `<button class="ghost sm" data-cancel-event="${e.id}">내전 취소</button>` : "",
+    admin && canceled && !isPast(e.starts_at) ? `<button class="ghost sm" data-restore="${e.id}">취소 되돌리기</button>` : "",
+    admin ? `<button class="ghost sm" data-del-event="${e.id}">삭제</button>` : "",
+  ].join("");
+  return `<section class="panel ev-card ${closed ? "closed" : ""} ${canceled ? "canceled" : ""}" aria-label="${esc(e.title)} ${whenText(e.starts_at)}">
     <div class="ev-head">
       <div><div class="ev-kind">${esc(e.title)}${closed ? "" : ` · ${dday(e.starts_at)}`}${e.opened_by ? ` · 개설 ${esc(e.opened_by)}` : ""}</div><div class="ev-when">${whenText(e.starts_at)}</div></div>
       <div class="seats">${seats}</div>
     </div>
+    ${canceled ? `<div class="ev-canceled">취소됨 · ${esc(e.canceled_by || "")}${e.cancel_reason ? ` · ${esc(e.cancel_reason)}` : ""}</div>` : ""}
     ${btn}
     ${!closed && (mineC || mineW) ? `<button class="linkish" data-signup="${e.id}">다른 사람 신청하기</button>` : ""}
     <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}</h4>
@@ -869,7 +877,7 @@ function eventCard(e, me, admin) {
     ${e.confirmed.length === e.capacity && (!closed || e.teams) ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}
     ${closed && !e.waitlist.length ? "" : `<div class="ev-sec"><h4>대기 명단 ${e.waitlist.length}</h4></div>
     <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>`}
-    ${admin ? `<div style="text-align:right;margin-top:12px"><button class="ghost sm" data-del-event="${e.id}">이 내전 삭제</button></div>` : ""}
+    ${actions ? `<div class="ev-actions">${actions}</div>` : ""}
   </section>`;
 }
 
@@ -886,7 +894,7 @@ function calendarHtml(byDay) {
     const label = `${dayTitle(k)}${evs.length ? `, 내전 ${evs.length}개` : ""}`;
     return `<button class="cal-cell ${cls}" data-day="${k}" aria-label="${label}" aria-pressed="${k === selDay}">
       <span class="cal-d">${dt.getUTCDate()}</span>
-      ${evs.slice(0, 2).map((e) => `<span class="cal-ev ${e.confirmed.length >= e.capacity ? "full" : ""}">${hm(e.starts_at)}<b>${e.confirmed.length}/${e.capacity}</b></span>`).join("")}
+      ${evs.slice(0, 2).map((e) => `<span class="cal-ev ${e.canceled_at ? "canceled" : e.confirmed.length >= e.capacity ? "full" : ""}">${hm(e.starts_at)}<b>${e.canceled_at ? "취소" : `${e.confirmed.length}/${e.capacity}`}</b></span>`).join("")}
       ${evs.length > 2 ? `<span class="cal-more">+${evs.length - 2}</span>` : ""}
     </button>`;
   }).join("");
@@ -946,6 +954,11 @@ async function renderSchedule() {
   $$("[data-signup]").forEach((b) => b.addEventListener("click", () => signupDialog(byId[b.dataset.signup])));
   $$("[data-cancel]").forEach((b) => b.addEventListener("click", () => cancelDialog(byId[b.dataset.event], b.dataset.cancel)));
   $$("[data-del-event]").forEach((b) => b.addEventListener("click", () => deleteEventDialog(byId[b.dataset.delEvent])));
+  $$("[data-cancel-event]").forEach((b) => b.addEventListener("click", () => cancelEventDialog(byId[b.dataset.cancelEvent])));
+  $$("[data-restore]").forEach((b) => b.addEventListener("click", async () => {
+    try { await api(`/api/admin/events/${b.dataset.restore}/restore`, { method: "POST" }); toast("취소를 되돌렸어"); renderSchedule(); }
+    catch (e) { toast(e.message); }
+  }));
   const oe = $("#openEvent"); if (oe) oe.addEventListener("click", () => openEventDialog(selDay));
   $$("[data-teams]").forEach((el) => renderEventTeams(el, byId[el.dataset.teams], admin && !isPast(byId[el.dataset.teams].starts_at)));
 }
@@ -1068,6 +1081,28 @@ function openEventDialog(day) {
       store.set("naejeonOpener", opener);
       closeDialog(); toast("내전을 열었어"); renderSchedule();
     } catch (e) { $("#oerr", box).textContent = e.message; b.disabled = false; b.textContent = "내전 열기"; }
+  };
+}
+
+function cancelEventDialog(ev) {
+  const n = ev.confirmed.length + ev.waitlist.length;
+  const me = BY_ID[store.get("naejeonMe")];
+  const box = openDialog(`<h3 class="dlg-title">${esc(ev.title)}을(를) 취소할까?</h3>
+    <p class="hint" style="margin:2px 0 12px">${whenText(ev.starts_at)}${n ? ` · 신청한 ${n}명의 신청은 더 이상 유효하지 않아.` : ""}</p>
+    <label class="fld">취소하는 사람<input id="cb" maxlength="20" placeholder="내 이름" value="${esc(store.get("naejeonOpener") || (me ? me.nickname || me.game_name : ""))}"></label>
+    <label class="fld">사유 (선택)<input id="cr" maxlength="60" placeholder="예: 인원 부족"></label>
+    <p id="ceerr" class="err"></p>
+    <div class="dlg-actions"><button id="cekeep" class="ghost">그만두기</button><button id="cego" class="danger">내전 취소하기</button></div>`);
+  $("#cekeep", box).onclick = closeDialog;
+  $("#cego", box).onclick = async () => {
+    const by = $("#cb", box).value.trim();
+    if (!by) { $("#ceerr", box).textContent = "취소하는 사람 이름을 적어줘"; return; }
+    const b = $("#cego", box); b.disabled = true; b.textContent = "취소 중…";
+    try {
+      await api(`/api/events/${ev.id}/cancel`, { method: "POST", body: JSON.stringify({ by, reason: $("#cr", box).value }) });
+      store.set("naejeonOpener", by);
+      closeDialog(); toast("내전을 취소했어"); renderSchedule();
+    } catch (e) { $("#ceerr", box).textContent = e.message; b.disabled = false; b.textContent = "내전 취소하기"; }
   };
 }
 

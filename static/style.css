@@ -428,3 +428,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-
 .alt-chip .x { border: 0; background: none; padding: 0 6px; color: var(--text-3); font-size: 14px; line-height: 1; }
 .alt-chip .x:hover { color: var(--red); }
 .alt-tag { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 5px; font-size: 10px; font-weight: 700; line-height: 15px; background: var(--surface-3); color: var(--text-2); vertical-align: 1px; }
+
+.ev-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ev-canceled { margin-top: 12px; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); color: var(--text-2); font-size: 13px; font-weight: 600; }
+.ev-card.canceled .ev-when { text-decoration: line-through; color: var(--text-2); }
+.ev-card.canceled .roster { opacity: .55; }
+.cal-ev.canceled { background: transparent; border: 1px dashed var(--axis); color: var(--text-3); text-decoration: line-through; }
+.cal-ev.canceled b { color: var(--text-3); }
