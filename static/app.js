@@ -399,6 +399,27 @@ async function renderPlayer(puuid) {
   }
 }
 
+// blue-vs-red lane matchup for one team option { win_prob_blue, blue:{members}, red:{members} }
+function matchupHtml(o, opts) {
+  const all = opts.flatMap((x) => [...x.blue.members, ...x.red.members].map((m) => m.rating));
+  const lo = Math.min(...all) - 80, hi = Math.max(...all);
+  const wpct = (r) => Math.max(6, ((r - lo) / (hi - lo || 1)) * 100);
+  const b = Math.round(o.win_prob_blue * 100);
+  const rows = LANES.map((l) => {
+    const bm = o.blue.members.find((m) => m.lane === l), rm = o.red.members.find((m) => m.lane === l);
+    const bp = playerOf(bm.puuid), rp = playerOf(rm.puuid);
+    const off = (pl, ln) => ln !== pl.main_pos && ln !== pl.sub_pos ? `<span class="off">비주력</span>` : "";
+    return `<div class="side l"><div style="min-width:0"><div class="nm">${off(bp, l)} ${pname(bp)}</div>
+        <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;font-size:12px;color:var(--text-2)">${bm.rating}<div class="mbar" style="width:${wpct(bm.rating) * 0.9}px;background:${COL.blue}"></div></div></div>${avatar(bp, 34)}</div>
+      <div class="mid">${laneIcon(l)}</div>
+      <div class="side">${avatar(rp, 34)}<div style="min-width:0"><div class="nm">${pname(rp)} ${off(rp, l)}</div>
+        <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)"><div class="mbar" style="width:${wpct(rm.rating) * 0.9}px;background:${COL.red}"></div>${rm.rating}</div></div></div>`;
+  }).join("");
+  return `<div class="prob"><span class="b">블루 ${b}%</span><span class="r">${100 - b}% 레드</span></div>
+    <div class="prob-bar"><i style="width:${b}%;background:${COL.blue}"></i><i style="flex:1;background:${COL.red}"></i></div>
+    <div class="matchup">${rows}</div>`;
+}
+
 function renderTeams(preset) {
   if (preset) { picked.clear(); preset.split(",").filter((id) => BY_ID[id]).slice(0, 10).forEach((id) => picked.set(id, "")); }
   view.innerHTML = `
@@ -436,27 +457,9 @@ function renderTeams(preset) {
     try {
       await new Promise((r) => setTimeout(r, 0)); // let "계산 중" paint
       const opts = Engine.buildTeams(BY_ID, [...picked.keys()], locks);
-      const all = opts.flatMap((o) => [...o.blue.members, ...o.red.members].map((m) => m.rating));
-      const lo = Math.min(...all) - 80, hi = Math.max(...all);
-      const wpct = (r) => Math.max(6, ((r - lo) / (hi - lo)) * 100);
-      $("#teamResults").innerHTML = opts.map((o, i) => {
-        const b = Math.round(o.win_prob_blue * 100);
-        const rows = LANES.map((l) => {
-          const bm = o.blue.members.find((m) => m.lane === l), rm = o.red.members.find((m) => m.lane === l);
-          const bp = BY_ID[bm.puuid], rp = BY_ID[rm.puuid];
-          const off = (pl, ln) => ln !== pl.main_pos && ln !== pl.sub_pos ? `<span class="off">비주력</span>` : "";
-          return `<div class="side l"><div style="min-width:0"><div class="nm">${off(bp, l)} ${pname(bp)}</div>
-              <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;font-size:12px;color:var(--text-2)">${bm.rating}<div class="mbar" style="width:${wpct(bm.rating) * 0.9}px;background:${COL.blue}"></div></div></div>${avatar(bp, 34)}</div>
-            <div class="mid">${laneIcon(l)}</div>
-            <div class="side">${avatar(rp, 34)}<div style="min-width:0"><div class="nm">${pname(rp)} ${off(rp, l)}</div>
-              <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)"><div class="mbar" style="width:${wpct(rm.rating) * 0.9}px;background:${COL.red}"></div>${rm.rating}</div></div></div>`;
-        }).join("");
-        return `<div class="panel option">
+      $("#teamResults").innerHTML = opts.map((o, i) => `<div class="panel option">
           <div class="panel-head"><h3>${i + 1}안</h3><span class="muted" style="font-size:12px">평균 ${o.blue.avg_rating} vs ${o.red.avg_rating} · 포지션 벌점 ${o.blue.penalty + o.red.penalty}</span></div>
-          <div class="prob"><span class="b">블루 ${b}%</span><span class="r">${100 - b}% 레드</span></div>
-          <div class="prob-bar"><i style="width:${b}%;background:${COL.blue}"></i><i style="flex:1;background:${COL.red}"></i></div>
-          <div class="matchup">${rows}</div></div>`;
-      }).join("");
+          ${matchupHtml(o, opts)}</div>`).join("");
     } catch (e) { $("#teamResults").innerHTML = `<p class="down">${esc(e.message)}</p>`; }
   };
 }
@@ -610,7 +613,7 @@ async function renderSchedule() {
         <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}</h4>
           <span class="pos-sum" title="참가 확정자의 주 포지션 수">주 포지션 ${counts.map(([l, n]) => `<span class="${n ? "" : "zero"}">${laneIcon(l)}${n}</span>`).join("")}</span></div>
         <div class="roster">${confirmedRows}</div>
-        ${e.confirmed.length === e.capacity ? `<a class="btn team-link" href="#/teams/${encodeURIComponent(e.confirmed.map((x) => x.puuid).join(","))}">이 10명으로 팀 짜기 →</a>` : ""}
+        ${e.confirmed.length === e.capacity ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}
         <div class="ev-sec"><h4>대기 명단 ${e.waitlist.length}</h4></div>
         <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel: e.id })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>
         ${admin && e.kind === "extra" ? `<div style="text-align:right;margin-top:12px"><button class="ghost sm" data-del-event="${e.id}">이 내전 삭제</button></div>` : ""}
@@ -624,6 +627,44 @@ async function renderSchedule() {
   $$("[data-cancel]").forEach((b) => b.addEventListener("click", () => cancelDialog(byId[b.dataset.event], b.dataset.cancel)));
   $$("[data-del-event]").forEach((b) => b.addEventListener("click", () => deleteEventDialog(byId[b.dataset.delEvent])));
   const ne = $("#newEvent"); if (ne) ne.addEventListener("click", newEventDialog);
+  $$("[data-teams]").forEach((el) => renderEventTeams(el, byId[el.dataset.teams], admin));
+}
+
+// 10 confirmed → auto team options; admin can lock one so it stops moving when ratings change
+function renderEventTeams(el, ev, admin, pick = 0) {
+  const ids = ev.confirmed.map((x) => x.puuid);
+  const teamLink = `<a class="linkish" href="#/teams/${encodeURIComponent(ids.join(","))}">팀 짜기 탭에서 라인 고정해 보기</a>`;
+  if (ev.teams) {
+    el.innerHTML = `<div class="ev-sec"><h4>확정 팀</h4><span class="muted" style="font-size:12px">관리자가 확정했어 · 참가자가 바뀌면 풀려</span></div>
+      <div class="ev-team-box">${matchupHtml(ev.teams, [ev.teams])}</div>
+      ${admin ? `<div style="text-align:right;margin-top:8px"><button class="ghost sm" data-unlock>확정 풀기</button></div>` : ""}`;
+    const u = $("[data-unlock]", el);
+    if (u) u.onclick = async () => {
+      try { await api(`/api/admin/events/${ev.id}/teams`, { method: "DELETE" }); toast("팀 확정을 풀었어"); renderSchedule(); }
+      catch (e) { toast(e.message); }
+    };
+    return;
+  }
+  let opts;
+  try { opts = Engine.buildTeams(BY_ID, ids, {}); }
+  catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const o = opts[pick];
+  el.innerHTML = `<div class="ev-sec"><h4>자동 팀 구성</h4>
+      <div class="seg">${opts.map((_, i) => `<button data-opt="${i}" class="${i === pick ? "on" : ""}">${i + 1}안</button>`).join("")}</div></div>
+    <p class="muted" style="font-size:12px;margin:0 0 10px">승률이 50%에 가깝고 주·부포지션을 덜 깨는 순서야 · 포지션 벌점 ${o.blue.penalty + o.red.penalty}</p>
+    <div class="ev-team-box">${matchupHtml(o, opts)}</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap">${teamLink}
+      ${admin ? `<button class="primary sm" data-lock>${pick + 1}안으로 팀 확정</button>` : ""}</div>`;
+  $$("[data-opt]", el).forEach((b) => b.addEventListener("click", () => renderEventTeams(el, ev, admin, +b.dataset.opt)));
+  const lk = $("[data-lock]", el);
+  if (lk) lk.onclick = async () => {
+    lk.disabled = true; lk.textContent = "확정 중…";
+    const slim = (side) => ({ avg_rating: side.avg_rating, members: side.members.map(({ puuid, lane, rating }) => ({ puuid, lane, rating })) });
+    try {
+      await api(`/api/admin/events/${ev.id}/teams`, { method: "POST", body: JSON.stringify({ win_prob_blue: o.win_prob_blue, blue: slim(o.blue), red: slim(o.red) }) });
+      toast(`${pick + 1}안으로 팀을 확정했어`); renderSchedule();
+    } catch (e) { toast(e.message); lk.disabled = false; lk.textContent = `${pick + 1}안으로 팀 확정`; }
+  };
 }
 
 function signupDialog(ev) {
