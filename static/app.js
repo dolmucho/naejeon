@@ -27,6 +27,8 @@ let BY_ID = {};
 let RAW = null;  // /api/data payload
 let ROWS = [];   // participations with perf, from Engine.compute
 let CHAMP = {};
+let SPELL = {};  // summoner spell key -> image file
+let RUNE = {};   // rune/style id -> icon path
 let DD_VER = "15.1.1";
 const picked = new Map();
 let laneFilter = "";
@@ -50,6 +52,18 @@ async function api(path, opts = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || res.statusText);
   return data;
+}
+let matchAssets = null;
+function loadMatchAssets() {
+  return (matchAssets ||= (async () => {
+    try {
+      const [sp, rn] = await Promise.all([
+        fetch(`https://ddragon.leagueoflegends.com/cdn/${DD_VER}/data/ko_KR/summoner.json`).then((r) => r.json()),
+        fetch(`https://ddragon.leagueoflegends.com/cdn/${DD_VER}/data/ko_KR/runesReforged.json`).then((r) => r.json())]);
+      for (const x of Object.values(sp.data)) SPELL[x.key] = x.image.full;
+      for (const st of rn) { RUNE[st.id] = st.icon; for (const slot of st.slots) for (const r of slot.runes) RUNE[r.id] = r.icon; }
+    } catch {}
+  })());
 }
 async function loadChamps() {
   try {
@@ -464,57 +478,127 @@ function renderTeams(preset) {
   };
 }
 
-async function renderGames(openId) {
-  view.innerHTML = `<h2>내전 기록</h2><p class="hint">눌러서 골드 그래프와 상세 기록을 봐.</p><div id="gameList"><p class="muted">불러오는 중...</p></div>`;
-  await refresh();
+// ---- match list (lol.ps / op.gg style) ----
+const DD = (path) => `https://ddragon.leagueoflegends.com/cdn/${DD_VER}/img/${path}`;
+const spellImg = (id) => SPELL[id] ? `<img class="sp" src="${DD(`spell/${SPELL[id]}`)}" alt="" loading="lazy">` : `<span class="sp empty"></span>`;
+const runeImg = (id, cls) => RUNE[id] ? `<img class="${cls}" src="https://ddragon.leagueoflegends.com/cdn/img/${RUNE[id]}" alt="" loading="lazy">` : `<span class="${cls} empty"></span>`;
+const itemImg = (id) => id ? `<img class="it" src="${DD(`item/${id}.png`)}" alt="" loading="lazy">` : `<span class="it empty"></span>`;
+const kfmt = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
+const kdaRatio = (p) => (p.deaths ? ((p.kills + p.assists) / p.deaths).toFixed(2) : "Perfect");
+const kdaCls = (p) => { const r = p.deaths ? (p.kills + p.assists) / p.deaths : 99; return r >= 5 ? "kda-5" : r >= 3 ? "kda-3" : ""; };
+const rankBadge = (p) => p.badge === "MVP" ? `<span class="rk mvp">MVP</span>` : p.badge === "ACE" ? `<span class="rk ace">ACE</span>` : p.rank ? `<span class="rk">${p.rank}등</span>` : "";
+
+function buildMatches() {
   const perfOf = Object.fromEntries(ROWS.map((r) => [`${r.game_id}|${r.puuid}`, r.perf]));
   const names = Object.fromEntries(RAW.players.map((p) => [p.puuid, p]));
   const order = Object.fromEntries(LANES.map((l, i) => [l, i]));
-  const games = RAW.games.slice(0, 200).map((g) => ({
-    ...g,
-    parts: RAW.parts.filter((p) => p.game_id === g.game_id)
-      .map((p) => ({ ...p, name: names[p.puuid] ? names[p.puuid].nickname || names[p.puuid].game_name : "?", profile_icon: names[p.puuid]?.profile_icon, perf: perfOf[`${g.game_id}|${p.puuid}`] }))
-      .sort((a, b) => a.team - b.team || (order[a.lane] ?? 9) - (order[b.lane] ?? 9)),
-  }));
+  return RAW.games.slice(0, 200).map((g) => {
+    const parts = RAW.parts.filter((p) => p.game_id === g.game_id).map((p) => ({
+      ...p, name: names[p.puuid] ? names[p.puuid].nickname || names[p.puuid].game_name : "?",
+      profile_icon: names[p.puuid]?.profile_icon, perf: perfOf[`${g.game_id}|${p.puuid}`],
+      itemList: p.items ? JSON.parse(p.items) : null,
+    }));
+    // rank 1..10 by performance; MVP = best on the winning team, ACE = best on the losing team
+    const ranked = parts.filter((p) => p.perf != null).sort((a, b) => b.perf - a.perf);
+    ranked.forEach((p, i) => { p.rank = i + 1; });
+    const best = (win) => ranked.find((p) => p.win === win);
+    const mvp = best(1), ace = best(0);
+    if (mvp) mvp.badge = "MVP";
+    if (ace) ace.badge = "ACE";
+    parts.sort((a, b) => a.team - b.team || (order[a.lane] ?? 9) - (order[b.lane] ?? 9));
+    return { ...g, parts, mvp, ace };
+  });
+}
+
+function starCard(p, kind) {
+  if (!p) return `<div class="star empty s-${kind.toLowerCase()}"></div>`;
+  return `<div class="star s-${kind.toLowerCase()}"><div class="star-ic">${champImg(p.champion_id, "lg")}<span class="rk ${kind.toLowerCase()}">${kind}</span></div>
+    <div style="min-width:0"><div class="star-nm">${esc(p.name)}</div><div class="star-sub">${p.kills}/${p.deaths}/${p.assists} · 퍼포 <b>${p.perf}</b></div></div></div>`;
+}
+
+function teamBlock(g, team, admin) {
+  const ps = g.parts.filter((p) => p.team === team);
+  const s = g.summary?.[team];
+  const win = g.winner === team;
+  const maxDmg = Math.max(1, ...g.parts.map((p) => p.dmg));
+  const color = team === 100 ? COL.blue : COL.red;
+  const obj = s ? [["킬", s.kills], ["골드", kfmt(s.gold)], ["드래곤", s.dragons], ["바론", s.barons], ["전령", s.heralds], ["유충", s.grubs], ["포탑", s.towers], ["억제기", s.inhibs]]
+    .map(([k, v]) => `<span><span class="muted">${k}</span> <b>${v}</b></span>`).join("") : "";
+  const mins = Math.max(g.duration / 60, 1);
+  return `<div class="tm ${win ? "win" : "lose"}" style="--tc:${color}">
+    <div class="tm-head"><b style="color:${color}">${team === 100 ? "블루팀" : "레드팀"} · ${win ? "승리" : "패배"}</b><span class="tm-obj">${obj}</span></div>
+    <div class="scroll"><table class="tbl mt">
+      <tr><th>챔피언</th><th>선수</th><th>KDA</th><th>피해량</th><th class="num">CS</th><th class="num">시야</th><th>아이템</th><th class="num">15분 골드</th></tr>
+      ${ps.map((p) => `<tr class="${p.badge ? "star-row" : ""}">
+        <td><div class="loadout">
+          <div class="ch">${champImg(p.champion_id, "lg")}${p.champ_level ? `<span class="lv">${p.champ_level}</span>` : ""}</div>
+          <div class="col2">${spellImg(p.spell1)}${spellImg(p.spell2)}</div>
+          <div class="col2">${runeImg(p.keystone, "rn")}${runeImg(p.sub_style, "rn sub")}</div></div></td>
+        <td><div class="pl"><a href="#/p/${encodeURIComponent(p.puuid)}" class="pl-nm">${esc(p.name)}</a>
+          <div class="pl-sub">${admin ? `<select class="lane-sel" data-game="${g.game_id}" data-puuid="${esc(p.puuid)}" aria-label="라인">${LANES.map((l) => `<option value="${l}" ${l === p.lane ? "selected" : ""}>${LANE_KO[l]}</option>`).join("")}</select>` : `${laneIcon(p.lane)}`}${p.lane_manual ? "✎" : ""}
+          ${rankBadge(p)}<span class="muted">퍼포 ${p.perf ?? "-"}</span></div></div></td>
+        <td><div class="kda"><b>${p.kills}</b> / <b class="d">${p.deaths}</b> / <b>${p.assists}</b></div>
+          <div class="sub2"><span class="${kdaCls(p)}">${kdaRatio(p)}${p.deaths ? ":1" : ""}</span> · 킬관여 ${Math.round(p.kp * 100)}%</div></td>
+        <td><div class="dmg"><span>${p.dmg.toLocaleString()}</span><i><b style="width:${(p.dmg / maxDmg) * 100}%"></b></i></div>
+          <div class="sub2">받은 피해 ${p.dmg_taken.toLocaleString()}</div></td>
+        <td class="num">${p.cs}<div class="sub2">${(p.cs / mins).toFixed(1)}/분</div></td>
+        <td class="num">${p.vision}<div class="sub2">와드 ${p.wards_placed} · 제거 ${p.wards_killed}</div></td>
+        <td><div class="items">${p.itemList ? p.itemList.map(itemImg).join("") : `<span class="muted" style="font-size:12px">기록 없음</span>`}</div></td>
+        <td class="num">${signed(p.gd15)}</td></tr>`).join("")}
+    </table></div></div>`;
+}
+
+async function renderGames(openId) {
+  view.innerHTML = `<h2>내전 기록</h2><p class="hint">등수는 퍼포먼스(같은 라인 그룹 평균 = 50) 순서야. MVP는 이긴 팀 1등, ACE는 진 팀 1등. 눌러서 상세 기록과 골드 흐름을 봐.</p><div id="gameList"><p class="muted">불러오는 중...</p></div>`;
+  await Promise.all([refresh(), loadMatchAssets()]);
+  const games = buildMatches();
   const admin = !!store.get("adminToken");
   $("#gameList").innerHTML = games.map((g) => {
     const blueWin = g.winner === 100;
+    const s = g.summary || {};
     const team = (t) => g.parts.filter((p) => p.team === t);
-    const rows = g.parts.map((p, i) => `<tr class="t${p.team} ${i === 5 ? "sep" : ""}">
-      <td>${admin ? `<select data-game="${g.game_id}" data-puuid="${p.puuid}">${LANES.map((l) => `<option value="${l}" ${l === p.lane ? "selected" : ""}>${LANE_KO[l]}</option>`).join("")}</select>` : `${laneIcon(p.lane)} ${LANE_KO[p.lane]}`}${p.lane_manual ? " ✎" : ""}</td>
-      <td><a href="#/p/${encodeURIComponent(p.puuid)}" style="display:flex;align-items:center;gap:8px">${avatar(p, 26)}${esc(p.name)}</a></td>
-      <td>${champImg(p.champion_id, "sm")} ${esc(champName(p.champion_id))}</td>
-      <td>${p.kills}/${p.deaths}/${p.assists}</td><td class="num">${p.cs}</td><td class="num">${p.dmg.toLocaleString()}</td><td class="num">${p.vision}</td>
-      <td class="num">${signed(p.gd15)}</td><td class="num"><b>${p.perf ?? "-"}</b></td></tr>`).join("");
-    return `<div class="game ${blueWin ? "bw" : "rw"} ${g.excluded ? "excluded" : ""}" data-game="${g.game_id}">
-      <div class="game-head">
+    const roster = (t) => `<div class="mini-team">${team(t).map((p) => `<span class="${p.badge ? "hl" : ""}">${champImg(p.champion_id, "xs")}<span class="nm">${esc(p.name)}</span></span>`).join("")}</div>`;
+    const k100 = s[100]?.kills ?? team(100).reduce((a, p) => a + p.kills, 0), k200 = s[200]?.kills ?? team(200).reduce((a, p) => a + p.kills, 0);
+    return `<div class="match ${blueWin ? "bw" : "rw"} ${g.excluded ? "excluded" : ""}" data-game="${g.game_id}">
+      <div class="match-head" role="button" tabindex="0" aria-expanded="false">
         <span class="stripe"></span>
-        <div class="game-when"><b class="${blueWin ? "" : ""}" style="color:${blueWin ? COL.blue : COL.red}">${blueWin ? "블루 승" : "레드 승"}</b><span>${(g.created_at || "").slice(0, 16).replace("T", " ")} · ${Math.floor(g.duration / 60)}분</span></div>
-        <div class="team-icons blue"><span class="tag-t">블루</span>${team(100).map((p) => champImg(p.champion_id)).join("")}</div>
-        <div class="team-icons red"><span class="tag-t">레드</span>${team(200).map((p) => champImg(p.champion_id)).join("")}</div>
-        <div class="flags">${g.lane_confident ? "" : '<span class="flag warn">라인 확인 필요</span>'}${g.has_timeline ? "" : '<span class="flag warn">타임라인 없음</span>'}${g.excluded ? '<span class="flag warn">집계 제외</span>' : ""}
-          <span class="flag">업로드 ${g.upload_count}</span>${admin ? `<button data-exclude="${g.game_id}" data-val="${g.excluded ? 0 : 1}">${g.excluded ? "집계 포함" : "집계 제외"}</button>` : ""}</div>
+        <div class="m-meta"><b style="color:${blueWin ? COL.blue : COL.red}">${blueWin ? "블루 승리" : "레드 승리"}</b>
+          <span>${(g.created_at || "").slice(5, 16).replace("T", " ").replace("-", ".")}</span><span>${Math.floor(g.duration / 60)}분 ${g.duration % 60}초</span></div>
+        <div class="m-score"><div><b style="color:${COL.blue}">${k100}</b><span class="muted"> : </span><b style="color:${COL.red}">${k200}</b></div>
+          ${s[100] ? `<span class="muted">골드 ${kfmt(s[100].gold)} : ${kfmt(s[200].gold)}</span>` : ""}</div>
+        ${starCard(g.mvp, "MVP")}${starCard(g.ace, "ACE")}
+        <div class="m-teams">${roster(100)}${roster(200)}</div>
+        <div class="m-flags">${g.lane_confident ? "" : '<span class="flag warn">라인 확인</span>'}${g.excluded ? '<span class="flag warn">집계 제외</span>' : ""}
+          ${admin ? `<button class="ghost sm" data-exclude="${g.game_id}" data-val="${g.excluded ? 0 : 1}">${g.excluded ? "집계 포함" : "집계 제외"}</button>` : ""}<span class="chev">⌄</span></div>
       </div>
-      <div class="game-body"><div class="gold" style="margin:12px 0 16px"></div>
-        <div class="scroll"><table class="tbl"><tr><th>라인</th><th>선수</th><th>챔피언</th><th>KDA</th><th class="num">CS</th><th class="num">딜</th><th class="num">시야</th><th class="num">15분 골드</th><th class="num">퍼포</th></tr>${rows}</table></div></div>
+      <div class="match-body">
+        ${teamBlock(g, g.winner === 200 ? 200 : 100, admin)}${teamBlock(g, g.winner === 200 ? 100 : 200, admin)}
+        <div class="gold panel" style="margin-top:12px"></div>
+      </div>
     </div>`;
   }).join("") || `<p class="hint">아직 올라온 내전이 없어.</p>`;
-  $$(".game").forEach((el) => $(".game-head", el).addEventListener("click", (e) => {
-    if (e.target.tagName === "BUTTON") return;
+  const toggle = (el) => {
     el.classList.toggle("open");
+    $(".match-head", el).setAttribute("aria-expanded", el.classList.contains("open"));
     const gold = $(".gold", el);
     if (el.classList.contains("open") && !gold.dataset.loaded) { gold.dataset.loaded = 1; goldChart(gold, el.dataset.game); }
-  }));
-  if (openId) { const el = $(`.game[data-game="${openId}"]`); if (el) { $(".game-head", el).click(); setTimeout(() => el.scrollIntoView({ block: "start" }), 50); } }
+  };
+  $$(".match").forEach((el) => {
+    const h = $(".match-head", el);
+    h.addEventListener("click", (e) => { if (!e.target.closest("button, select, a")) toggle(el); });
+    h.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === h) { e.preventDefault(); toggle(el); } });
+  });
+  if (openId) { const el = $(`.match[data-game="${openId}"]`); if (el) { toggle(el); setTimeout(() => el.scrollIntoView({ block: "start" }), 50); } }
   $$("[data-exclude]").forEach((b) => b.addEventListener("click", async () => {
     await api("/api/admin/exclude", { method: "POST", body: JSON.stringify({ game_id: +b.dataset.exclude, excluded: b.dataset.val === "1" }) });
-    await refresh(); renderGames();
+    renderGames();
   }));
-  $$("#gameList select").forEach((s) => s.addEventListener("change", async () => {
+  $$(".lane-sel").forEach((s) => s.addEventListener("change", async () => {
     await api("/api/admin/lane", { method: "POST", body: JSON.stringify({ game_id: +s.dataset.game, puuid: s.dataset.puuid, lane: s.value }) });
-    await refresh();
+    toast("라인을 고쳤어"); renderGames(s.dataset.game);
   }));
 }
+
 
 function renderSettings() {
   view.innerHTML = `<h2>설정</h2>
