@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>내전 기록실</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<header>
+  <h1>내전 기록실</h1>
+  <nav>
+    <button data-tab="players" class="on">선수</button>
+    <button data-tab="teams">팀 짜기</button>
+    <button data-tab="games">내전 기록</button>
+    <button data-tab="settings">설정</button>
+  </nav>
+</header>
+<main>
+  <section id="players" class="tab on">
+    <div class="toolbar">
+      <input id="search" placeholder="이름 검색">
+      <select id="laneFilter">
+        <option value="">전체 라인</option>
+      </select>
+    </div>
+    <div id="playerGrid" class="grid"></div>
+  </section>
+
+  <section id="teams" class="tab">
+    <p class="hint">10명을 고르면 팀 3안과 예상 승률을 보여줘. 라인을 고정하고 싶으면 옆에서 골라.</p>
+    <div class="toolbar"><span id="pickCount">0 / 10</span><button id="buildBtn" disabled>팀 짜기</button><button id="clearPick" class="ghost">선택 해제</button></div>
+    <div id="pickList" class="picklist"></div>
+    <div id="teamResults"></div>
+  </section>
+
+  <section id="games" class="tab">
+    <div id="gameList"></div>
+  </section>
+
+  <section id="settings" class="tab">
+    <h2>관리자</h2>
+    <p class="hint">관리자 토큰은 서버 폴더의 config.json → admin_token. 입력하면 라인 수정, 게임 제외, 주·부포지션 지정이 가능해.</p>
+    <div class="toolbar"><input id="adminToken" type="password" placeholder="admin_token"><button id="saveToken">저장</button></div>
+    <div class="toolbar"><button id="refreshSolo">솔랭 티어 새로고침 (Riot API 키 필요)</button><span id="soloMsg"></span></div>
+  </section>
+</main>
+
+<div id="modal" class="modal hidden"><div class="modal-body"><button class="close" id="modalClose">×</button><div id="modalContent"></div></div></div>
+<script src="static/app.js"></script>
+</body>
+</html>
