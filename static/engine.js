@@ -76,12 +76,28 @@ const Engine = (() => {
   const cmpGame = (a, b) => (a.created_at || "").localeCompare(b.created_at || "") || a.game_id - b.game_id;
 
   // returns { out: {puuid: player}, rows }
+  // alt (부캐) → main (본캐): every alt row is credited to the main; acct keeps the account actually used
+  const mainMap = (data) => Object.fromEntries((data.links || []).map((l) => [l.alt_puuid, l.main_puuid]));
+
   function compute(data) {
-    const players = Object.fromEntries(data.players.map((p) => [p.puuid, p]));
-    const solos = Object.fromEntries(data.solo.map((s) => [s.puuid, s]));
+    const mainOf = mainMap(data);
+    const M = (pu) => mainOf[pu] || pu;
+    const everyone = Object.fromEntries(data.players.map((p) => [p.puuid, p]));
+    const players = Object.fromEntries(data.players.filter((p) => !mainOf[p.puuid]).map((p) => [p.puuid, p]));
+    const altsOf = {};
+    for (const [alt, main] of Object.entries(mainOf)) if (everyone[alt]) (altsOf[main] ||= []).push(everyone[alt]);
+    const rawSolo = Object.fromEntries(data.solo.map((s) => [s.puuid, s]));
+    const solos = {}, soloFrom = {}; // best (highest) solo tier across the main and its alts
+    for (const pu of Object.keys(players)) {
+      for (const acct of [pu, ...(altsOf[pu] || []).map((a) => a.puuid)]) {
+        const sp = soloPoints(rawSolo[acct]);
+        if (sp != null && (solos[pu] == null || sp > soloPoints(solos[pu]))) { solos[pu] = rawSolo[acct]; soloFrom[pu] = acct; }
+      }
+      if (!solos[pu] && rawSolo[pu]) { solos[pu] = rawSolo[pu]; soloFrom[pu] = pu; }
+    }
     const gm = Object.fromEntries(data.games.map((g) => [g.game_id, g]));
     const rows = data.parts.filter((p) => gm[p.game_id] && !gm[p.game_id].excluded)
-      .map((p) => ({ ...p, duration: gm[p.game_id].duration, created_at: gm[p.game_id].created_at }))
+      .map((p) => ({ ...p, acct: p.puuid, puuid: M(p.puuid), duration: gm[p.game_id].duration, created_at: gm[p.game_id].created_at }))
       .sort(cmpGame);
     perfScores(rows);
 
@@ -149,6 +165,8 @@ const Engine = (() => {
         best_lane: best, best_rating: lanes[best].rating, delta: lanes[best].rating - lanes[best].initial,
         champ_pool: cl.length, top3_share: total ? Math.round((top3 / total) * 100) / 100 : null, champs: cl.slice(0, 15),
         profile_icon: p.profile_icon, history: history[pu] || [], radar: radarRaw(rows.filter((r) => r.puuid === pu)),
+        alts: (altsOf[pu] || []).map((a) => ({ puuid: a.puuid, game_name: a.game_name, tag_line: a.tag_line })),
+        solo_from: soloFrom[pu] && soloFrom[pu] !== pu ? everyone[soloFrom[pu]] && `${everyone[soloFrom[pu]].game_name}#${everyone[soloFrom[pu]].tag_line}` : null,
       };
     }
     const withGames = Object.values(out).filter((v) => v.radar);
@@ -227,5 +245,5 @@ const Engine = (() => {
     return results.slice(0, top).map((r) => ({ score: Math.round(r[0] * 100) / 100, win_prob_blue: Math.round(r[1] * 1000) / 1000, blue: side(r[2]), red: side(r[3]) }));
   }
 
-  return { compute, buildTeams, LANES };
+  return { compute, buildTeams, mainMap, LANES };
 })();

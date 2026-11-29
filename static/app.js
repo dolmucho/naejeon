@@ -364,14 +364,15 @@ function donut(w, l) {
     <text x="42" y="47" text-anchor="middle" style="fill:var(--text);font-size:16px;font-weight:800">${n ? Math.round(f * 100) : 0}%</text></svg>`;
 }
 
-function soloCard(s) {
+function soloCard(s, from) {
   const t = s?.tier || s?.prev_tier;
   return `<div class="panel side-card"><h3>솔로랭크</h3>
     ${t ? `<div class="rank-row"><img class="emblem" src="${emblem(t)}" alt="">
       <div>${s.tier ? `<div class="rank-tier">${tierText(s.tier, s.division)}</div><div class="rank-lp">${s.lp ?? 0} LP</div>`
         : `<div class="rank-tier">언랭</div><div class="rank-lp muted">지난 시즌 ${tierText(s.prev_tier, s.prev_division)}</div>`}
       ${s.wins != null ? `<div class="muted" style="font-size:12px">${s.wins}승${s.losses != null ? ` ${s.losses}패` : ""}</div>` : ""}</div></div>
-      ${s.highest_tier ? `<div class="muted" style="font-size:12px;margin-top:8px">시즌 최고 ${TIER_KO[s.highest_tier] || s.highest_tier}</div>` : ""}`
+      ${s.highest_tier ? `<div class="muted" style="font-size:12px;margin-top:8px">시즌 최고 ${TIER_KO[s.highest_tier] || s.highest_tier}</div>` : ""}
+      ${from ? `<div class="muted" style="font-size:12px;margin-top:4px">부캐 ${esc(from)} 기준</div>` : ""}`
       : `<p class="muted" style="margin:8px 0 0">솔랭 정보 없음</p>`}</div>`;
 }
 
@@ -441,7 +442,7 @@ function myMatchRow(g, puuid) {
   const res = g.excluded ? "제외" : me.win ? "승리" : "패배";
   return `<a class="mm ${me.win ? "w" : "l"} ${g.excluded ? "excluded" : ""}" href="#/games/${g.game_id}">
     <span class="stripe"></span>
-    <div class="mm-meta"><b>${res}</b><span>${(g.created_at || "").slice(5, 10).replace("-", ".")}</span><span>${Math.floor(g.duration / 60)}분 ${g.duration % 60}초</span>${rankBadge(me)}</div>
+    <div class="mm-meta"><b>${res}</b>${me.altName ? `<span class="alt-tag" title="${esc(me.altName)}">부캐</span>` : ""}<span>${(g.created_at || "").slice(5, 10).replace("-", ".")}</span><span>${Math.floor(g.duration / 60)}분 ${g.duration % 60}초</span>${rankBadge(me)}</div>
     <div class="loadout">
       <div class="ch">${champImg(me.champion_id, "xl")}${me.champ_level ? `<span class="lv">${me.champ_level}</span>` : ""}</div>
       <div class="col2">${spellImg(me.spell1)}${spellImg(me.spell2)}</div>
@@ -453,6 +454,31 @@ function myMatchRow(g, puuid) {
     <div class="items">${me.itemList ? me.itemList.map(itemImg).join("") : ""}</div>
     <div class="m-teams">${[100, 200].map((t) => `<div class="mini-team">${team(t).map((p) => `<span class="${p.puuid === puuid ? "hl" : ""}">${champImg(p.champion_id, "xs")}<span class="nm">${esc(p.name)}</span></span>`).join("")}</div>`).join("")}</div>
   </a>`;
+}
+
+function linkAltDialog(p) {
+  const skip = new Set([p.puuid, ...p.alts.map((a) => a.puuid)]);
+  const box = openDialog(`<h3 class="dlg-title">${pname(p)}의 부캐 연결</h3>
+    <p class="hint" style="margin:2px 0 12px">고른 계정의 전적이 ${pname(p)}에게 합쳐져.</p>
+    <input id="aq" placeholder="부캐 소환사명 검색" autocomplete="off" style="width:100%">
+    <div id="ares" class="sres"></div><p id="aerr" class="err"></p>
+    <div class="dlg-actions"><button id="aclose" class="ghost">닫기</button></div>`);
+  const draw = () => {
+    const q = $("#aq", box).value.trim().toLowerCase();
+    const list = PLAYERS.filter((x) => !skip.has(x.puuid) && (!q || `${x.game_name}#${x.tag_line}`.toLowerCase().includes(q) || (x.nickname || "").toLowerCase().includes(q))).slice(0, 8);
+    $("#ares", box).innerHTML = list.map((x) => `<button class="res-row" data-alt="${esc(x.puuid)}">${rosterRow(x.puuid, "")}</button>`).join("")
+      || `<p class="muted" style="margin:10px 2px">검색 결과가 없어.</p>`;
+    $$("[data-alt]", box).forEach((b) => b.addEventListener("click", async () => {
+      $$(".res-row", box).forEach((x) => (x.disabled = true));
+      try {
+        await api(`/api/players/${encodeURIComponent(b.dataset.alt)}/link`, { method: "POST", body: JSON.stringify({ main_puuid: p.puuid }) });
+        closeDialog(); toast("부캐를 연결했어"); await refresh(); renderPlayer(p.puuid);
+      } catch (e) { $("#aerr", box).textContent = e.message; $$(".res-row", box).forEach((x) => (x.disabled = false)); }
+    }));
+  };
+  $("#aq", box).addEventListener("input", draw);
+  $("#aclose", box).onclick = closeDialog;
+  draw();
 }
 
 function positionsDialog(p) {
@@ -484,6 +510,7 @@ function positionsDialog(p) {
 async function renderPlayer(puuid) {
   if (!BY_ID[puuid]) await refresh();
   if (!BY_ID[puuid]) throw new Error("없는 선수야");
+  puuid = BY_ID[puuid].puuid; // an alt's page shows its main
   await loadMatchAssets();
   const p = BY_ID[puuid];
   const myRows = ROWS.filter((r) => r.puuid === puuid);
@@ -495,13 +522,14 @@ async function renderPlayer(puuid) {
       <div style="flex:1;min-width:220px">
         <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="profile-name">${pname(p)}</span><span class="tagline" style="font-size:16px">${esc(p.game_name)}#${esc(p.tag_line)}</span></div>
         <div class="profile-meta">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}주 ${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}부 ${LANE_KO[p.sub_pos]}</span>` : ""}<button class="ghost sm" id="editPos">포지션 수정</button></div>
+        <div class="alt-row">${p.alts.map((a) => `<span class="alt-chip">부캐 ${esc(a.game_name)}<span class="muted">#${esc(a.tag_line)}</span><button class="x" data-unlink="${esc(a.puuid)}" aria-label="${esc(a.game_name)} 연결 해제">×</button></span>`).join("")}<button class="ghost sm" id="linkAlt">부캐 연결</button></div>
       </div>
     </div>
     ${admin ? `<div class="panel toolbar" style="margin-top:16px">
       <b>관리</b><input id="ed-nick" placeholder="별명" value="${esc(p.nickname || "")}">
       <button id="ed-save" class="primary">저장</button><button id="ed-hide">${p.hidden ? "숨김 해제" : "목록에서 숨기기"}</button></div>` : ""}
     <div class="pg">
-      <aside class="pg-side">${soloCard(p.solo)}${naejeonCard(p)}${champCard(myRows)}${laneCard(p)}</aside>
+      <aside class="pg-side">${soloCard(p.solo, p.solo_from)}${naejeonCard(p)}${champCard(myRows)}${laneCard(p)}</aside>
       <section class="pg-main">
         ${recentSummary(myRows)}
         <div class="grid2 w57">
@@ -514,6 +542,18 @@ async function renderPlayer(puuid) {
   radarChart($("#radar"), p);
   trendChart($("#trend"), p);
   $("#editPos").onclick = () => positionsDialog(p);
+  $("#linkAlt").onclick = () => linkAltDialog(p);
+  $$("[data-unlink]").forEach((b) => b.addEventListener("click", () => {
+    const a = p.alts.find((x) => x.puuid === b.dataset.unlink);
+    const box = openDialog(`<h3 class="dlg-title">${esc(a.game_name)}#${esc(a.tag_line)} 연결을 끊을까?</h3>
+      <p class="hint" style="margin:6px 0 0">이 계정 전적이 다시 따로 계산돼.</p><p id="uerr" class="err"></p>
+      <div class="dlg-actions"><button id="ukeep" class="ghost">그만두기</button><button id="ugo" class="danger">연결 끊기</button></div>`);
+    $("#ukeep", box).onclick = closeDialog;
+    $("#ugo", box).onclick = async () => {
+      try { await api(`/api/players/${encodeURIComponent(a.puuid)}/link`, { method: "DELETE" }); closeDialog(); toast("연결을 끊었어"); await refresh(); renderPlayer(p.puuid); }
+      catch (e) { $("#uerr", box).textContent = e.message; }
+    };
+  }));
   if (admin) {
     $("#ed-save").onclick = async () => {
       await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid, nickname: $("#ed-nick").value }) });
@@ -599,15 +639,19 @@ const itemImg = (id) => id ? `<img class="it" src="${DD(`item/${id}.png`)}" alt=
 const kfmt = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
 const kdaRatio = (p) => (p.deaths ? ((p.kills + p.assists) / p.deaths).toFixed(2) : "Perfect");
 const kdaCls = (p) => { const r = p.deaths ? (p.kills + p.assists) / p.deaths : 99; return r >= 5 ? "kda-5" : r >= 3 ? "kda-3" : ""; };
+const altTag = (p) => (p.altName ? ` <span class="alt-tag" title="${esc(p.altName)}로 플레이">부캐</span>` : "");
 const rankBadge = (p) => p.badge === "MVP" ? `<span class="rk mvp">MVP</span>` : p.badge === "ACE" ? `<span class="rk ace">ACE</span>` : p.rank ? `<span class="rk">${p.rank}등</span>` : "";
 
 function buildMatches() {
   const perfOf = Object.fromEntries(ROWS.map((r) => [`${r.game_id}|${r.puuid}`, r.perf]));
   const names = Object.fromEntries(RAW.players.map((p) => [p.puuid, p]));
   const order = Object.fromEntries(LANES.map((l, i) => [l, i]));
+  const mainOf = Engine.mainMap(RAW);
   return RAW.games.slice(0, 200).map((g) => {
-    const parts = RAW.parts.filter((p) => p.game_id === g.game_id).map((p) => ({
+    const parts = RAW.parts.filter((p) => p.game_id === g.game_id).map((raw) => ({ ...raw, acct: raw.puuid, puuid: mainOf[raw.puuid] || raw.puuid }))
+      .map((p) => ({
       ...p, name: names[p.puuid] ? names[p.puuid].nickname || names[p.puuid].game_name : "?",
+      altName: p.acct !== p.puuid && names[p.acct] ? `${names[p.acct].game_name}#${names[p.acct].tag_line}` : null,
       profile_icon: names[p.puuid]?.profile_icon, perf: perfOf[`${g.game_id}|${p.puuid}`],
       itemList: p.items ? JSON.parse(p.items) : null,
     }));
@@ -647,7 +691,7 @@ function teamBlock(g, team, admin) {
           <div class="ch">${champImg(p.champion_id, "lg")}${p.champ_level ? `<span class="lv">${p.champ_level}</span>` : ""}</div>
           <div class="col2">${spellImg(p.spell1)}${spellImg(p.spell2)}</div>
           <div class="col2">${runeImg(p.keystone, "rn")}${runeImg(p.sub_style, "rn sub")}</div></div></td>
-        <td><div class="pl"><a href="#/p/${encodeURIComponent(p.puuid)}" class="pl-nm">${esc(p.name)}</a>
+        <td><div class="pl"><a href="#/p/${encodeURIComponent(p.puuid)}" class="pl-nm">${esc(p.name)}${altTag(p)}</a>
           <div class="pl-sub">${admin ? `<select class="lane-sel" data-game="${g.game_id}" data-puuid="${esc(p.puuid)}" aria-label="라인">${LANES.map((l) => `<option value="${l}" ${l === p.lane ? "selected" : ""}>${LANE_KO[l]}</option>`).join("")}</select>` : `${laneIcon(p.lane)}`}${p.lane_manual ? "✎" : ""}
           ${rankBadge(p)}<span class="muted">퍼포 ${p.perf ?? "-"}</span></div></div></td>
         <td><div class="kda"><b>${p.kills}</b> / <b class="d">${p.deaths}</b> / <b>${p.assists}</b></div>
@@ -1061,7 +1105,9 @@ window.addEventListener("hashchange", route);
 async function refresh() {
   RAW = await api("/api/data");
   const { out, rows } = Engine.compute(RAW);
-  BY_ID = out; ROWS = rows;
+  BY_ID = { ...out };
+  for (const [alt, main] of Object.entries(Engine.mainMap(RAW))) if (out[main]) BY_ID[alt] = out[main];
+  ROWS = rows;
   PLAYERS = Object.values(out).filter((p) => !p.hidden).sort((a, b) => b.best_rating - a.best_rating);
 }
 
