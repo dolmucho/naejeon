@@ -799,25 +799,32 @@ async function renderGames(openId) {
 
 
 function renderSettings() {
+  // the token is never rendered back into the page: logged in → just a status + logout
+  const on = isAdminUI();
   view.innerHTML = `<h2>설정</h2>
     <div class="panel" style="margin-top:12px">
       <h3 style="margin-bottom:8px">관리자</h3>
-      <p class="hint">관리자 토큰을 넣으면 이 브라우저에서 관리자 기능이 열려. 비우고 저장하면 꺼져.</p>
-      <div class="toolbar"><input id="adminToken" type="password" placeholder="admin_token" value="${esc(store.get("adminToken"))}"><button id="saveToken" class="primary">저장</button><span id="tokMsg" class="muted"></span></div>
+      ${on ? `<div class="toolbar" style="margin:0"><span class="admin-badge" style="margin:0">관리자 모드 켜짐</span><button id="logout" class="ghost">로그아웃</button></div>`
+        : `<div class="toolbar" style="margin:0"><input id="adminToken" type="password" placeholder="관리자 토큰" autocomplete="off"><button id="saveToken" class="primary">관리자 로그인</button><span id="tokMsg" class="muted"></span></div>`}
     </div>
     <div class="panel" style="margin-top:16px">
       <h3 style="margin-bottom:8px">점수 계산 방식</h3>
       <p class="hint" style="margin:0">시작 점수 = 솔랭 티어 환산(주 라인 0 / 부 라인 −100 / 그 외 −250) → 내전 결과로 라인별 Elo 갱신.
       퍼포먼스 = 같은 라인 그룹 기록과 비교한 점수(50이 평균). 등급 = 최고 라인 점수의 그룹 내 위치(S·A·B·C·D, 코스트 5~1).</p>
     </div>`;
-  $("#saveToken").onclick = async () => {
+  if (on) {
+    $("#logout").onclick = () => { store.set("adminToken", ""); adminBadge(); toast("로그아웃했어"); renderSettings(); };
+    return;
+  }
+  const login = async () => {
     const tok = $("#adminToken").value.trim(), m = $("#tokMsg");
-    if (!tok) { store.set("adminToken", ""); adminBadge(); m.className = "muted"; m.textContent = "관리자 모드를 껐어"; return; }
+    if (!tok) return;
     store.set("adminToken", tok);
-    try { await api("/api/admin/check"); m.className = "up"; m.textContent = "관리자 확인됐어"; }
+    try { await api("/api/admin/check"); adminBadge(); toast("관리자로 로그인했어"); renderSettings(); }
     catch { store.set("adminToken", ""); m.className = "err"; m.textContent = "토큰이 맞지 않아"; }
-    adminBadge();
   };
+  $("#saveToken").onclick = login;
+  $("#adminToken").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
 }
 
 // ================= toast & dialog =================
