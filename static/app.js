@@ -24,6 +24,8 @@ const store = {
 
 let PLAYERS = [];
 let BY_ID = {};
+let RAW = null;  // /api/data payload
+let ROWS = [];   // participations with perf, from Engine.compute
 let CHAMP = {};
 let DD_VER = "15.1.1";
 const picked = new Map();
@@ -338,7 +340,9 @@ function renderPlayers() {
 
 async function renderPlayer(puuid) {
   view.innerHTML = `<p class="muted">불러오는 중...</p>`;
-  const p = await api(`/api/players/${encodeURIComponent(puuid)}`);
+  if (!BY_ID[puuid]) await refresh();
+  if (!BY_ID[puuid]) throw new Error("없는 선수야");
+  const p = { ...BY_ID[puuid], recent: ROWS.filter((r) => r.puuid === puuid).slice(-20).reverse() };
   const admin = !!store.get("adminToken");
   const perf = avgPerf(p);
   const opt = (sel) => `<option value="">자동</option>` + LANES.map((l) => `<option value="${l}" ${sel === l ? "selected" : ""}>${LANE_KO[l]}</option>`).join("");
@@ -430,7 +434,8 @@ function renderTeams(preset) {
     for (const [k, v] of picked) if (v) locks[k] = v;
     $("#teamResults").innerHTML = `<p class="muted">계산 중...</p>`;
     try {
-      const opts = await api("/api/teams", { method: "POST", body: JSON.stringify({ puuids: [...picked.keys()], locks }) });
+      await new Promise((r) => setTimeout(r, 0)); // let "계산 중" paint
+      const opts = Engine.buildTeams(BY_ID, [...picked.keys()], locks);
       const all = opts.flatMap((o) => [...o.blue.members, ...o.red.members].map((m) => m.rating));
       const lo = Math.min(...all) - 80, hi = Math.max(...all);
       const wpct = (r) => Math.max(6, ((r - lo) / (hi - lo)) * 100);
@@ -458,7 +463,16 @@ function renderTeams(preset) {
 
 async function renderGames(openId) {
   view.innerHTML = `<h2>내전 기록</h2><p class="hint">눌러서 골드 그래프와 상세 기록을 봐.</p><div id="gameList"><p class="muted">불러오는 중...</p></div>`;
-  const games = await api("/api/games");
+  await refresh();
+  const perfOf = Object.fromEntries(ROWS.map((r) => [`${r.game_id}|${r.puuid}`, r.perf]));
+  const names = Object.fromEntries(RAW.players.map((p) => [p.puuid, p]));
+  const order = Object.fromEntries(LANES.map((l, i) => [l, i]));
+  const games = RAW.games.slice(0, 200).map((g) => ({
+    ...g,
+    parts: RAW.parts.filter((p) => p.game_id === g.game_id)
+      .map((p) => ({ ...p, name: names[p.puuid] ? names[p.puuid].nickname || names[p.puuid].game_name : "?", profile_icon: names[p.puuid]?.profile_icon, perf: perfOf[`${g.game_id}|${p.puuid}`] }))
+      .sort((a, b) => a.team - b.team || (order[a.lane] ?? 9) - (order[b.lane] ?? 9)),
+  }));
   const admin = !!store.get("adminToken");
   $("#gameList").innerHTML = games.map((g) => {
     const blueWin = g.winner === 100;
@@ -724,8 +738,10 @@ async function route() {
 window.addEventListener("hashchange", route);
 
 async function refresh() {
-  PLAYERS = await api("/api/players");
-  BY_ID = Object.fromEntries(PLAYERS.map((p) => [p.puuid, p]));
+  RAW = await api("/api/data");
+  const { out, rows } = Engine.compute(RAW);
+  BY_ID = out; ROWS = rows;
+  PLAYERS = Object.values(out).filter((p) => !p.hidden).sort((a, b) => b.best_rating - a.best_rating);
 }
 
 (async () => {
