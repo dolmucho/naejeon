@@ -12,6 +12,7 @@ const CDRAGON = "https://raw.communitydragon.org/latest/plugins";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const isImeKey = (event) => event.isComposing || event.keyCode === 229;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pct = (a, b) => (b ? Math.round((a / b) * 100) + "%" : "-");
 const fmtSigned = (n) => (n > 0 ? "+" : "") + n.toLocaleString();
@@ -135,7 +136,7 @@ document.addEventListener("click", (e) => {
   if (b) copyText(b.dataset.copy, b.dataset.copyLabel || b.dataset.copy);
   if (!e.target.closest(".acct-menu-head")) closeAcctMenu();
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAcctMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !isImeKey(e)) closeAcctMenu(); });
 window.addEventListener("scroll", closeAcctMenu, { passive: true });
 window.addEventListener("hashchange", closeAcctMenu);
 // "본캐 이름#태그 [복사]" chip; alts also get an unlink ×
@@ -411,7 +412,7 @@ function addMemberDialog() {
     } catch (e) { $("#merr", box).textContent = e.message; b.disabled = false; b.textContent = "추가하기"; }
   };
   $("#mgo", box).onclick = go;
-  $("#mr", box).addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  $("#mr", box).addEventListener("keydown", (e) => { if (e.key === "Enter" && !isImeKey(e)) go(); });
 }
 
 function positionPills(p, detailed = false) {
@@ -428,16 +429,28 @@ function preferredLaneNames(p) {
 }
 
 function renderPlayers() {
-  const q = search.trim().toLowerCase();
-  let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || [p, ...p.alts].some((a) => riotId(a).toLowerCase().includes(q)));
-  if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_positions.includes(laneFilter)).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
   view.innerHTML = `
     <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2>${isAdminUI() ? `<button id="addMember">선수 추가</button>` : ""}</div>
     <div class="toolbar">
       <input id="search" placeholder="이름·계정명 검색" value="${esc(search)}" style="flex:1;min-width:160px;max-width:280px">
       <div class="seg">${["", ...LANES].map((l) => `<button data-lane="${l}" class="${laneFilter === l ? "on" : ""}">${l ? laneIcon(l) + LANE_KO[l] : "전체"}</button>`).join("")}</div>
     </div>
-    <div class="cards">${list.map((p) => {
+    <div class="cards"></div>`;
+  const cards = $(".cards", view);
+  renderPlayerCards(cards);
+  if ($("#addMember")) $("#addMember").onclick = addMemberDialog;
+  $("#search", view).addEventListener("input", (e) => {
+    search = e.target.value;
+    renderPlayerCards(cards);
+  });
+  $$(".seg button", view).forEach((b) => b.addEventListener("click", () => { laneFilter = b.dataset.lane; renderPlayers(); }));
+}
+
+function renderPlayerCards(cards) {
+  const q = search.trim().toLowerCase();
+  let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || [p, ...p.alts].some((a) => riotId(a).toLowerCase().includes(q)));
+  if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_positions.includes(laneFilter)).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
+  cards.innerHTML = list.map((p) => {
       const l = laneFilter || p.best_lane, lr = p.lanes[l], perf = avgPerf(p);
       return `<a class="card" href="#/p/${encodeURIComponent(p.puuid)}">
         <div class="card-top">${avatar(p, 52, true)}
@@ -455,11 +468,7 @@ function renderPlayers() {
           <div>퍼포 <b style="color:var(--text)">${perf ?? "-"}</b></div>
           <div class="champ-row">${p.champs.slice(0, 3).map((c) => champImg(c.champion_id, "sm")).join("")}</div>
         </div></a>`;
-    }).join("") || `<p class="hint">${q ? "검색 결과가 없어." : laneFilter ? "이 라인을 주·부 포지션으로 설정한 선수가 없어." : "아직 기록이 없어. 업로더를 돌려서 내전을 올려줘."}</p>`}</div>`;
-  if ($("#addMember")) $("#addMember").onclick = addMemberDialog;
-  const s = $("#search");
-  s.addEventListener("input", () => { search = s.value; const pos = s.selectionStart; renderPlayers(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); });
-  $$(".seg button").forEach((b) => b.addEventListener("click", () => { laneFilter = b.dataset.lane; renderPlayers(); }));
+    }).join("") || `<p class="hint">${q ? "검색 결과가 없어." : laneFilter ? "이 라인을 주·부 포지션으로 설정한 선수가 없어." : "아직 기록이 없어. 업로더를 돌려서 내전을 올려줘."}</p>`;
 }
 
 // ---- player page (lol.ps summoner page style) ----
@@ -1113,7 +1122,7 @@ function renderSettings() {
     catch { store.set("adminToken", ""); m.className = "err"; m.textContent = "토큰이 맞지 않아"; }
   };
   $("#saveToken").onclick = login;
-  $("#adminToken").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
+  $("#adminToken").addEventListener("keydown", (e) => { if (e.key === "Enter" && !isImeKey(e)) login(); });
 }
 
 // ================= toast & dialog =================
@@ -1132,7 +1141,7 @@ function openDialog(html) {
   return box;
 }
 function closeDialog() { $("#dialog").hidden = true; }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#dialog").hidden) closeDialog(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !isImeKey(e) && !$("#dialog").hidden) closeDialog(); });
 
 // ================= schedule =================
 const KST_FMT = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" });
